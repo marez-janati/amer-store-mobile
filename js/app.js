@@ -83,7 +83,7 @@ async function pairNow() {
   try {
     const info = await api.pair(base, code, await deviceName());
     history.replaceState(null, "", location.pathname + location.search);
-    toast("Associé à " + (info.shop || "AMER STORE"), "ok");
+    toast("Associé à " + ((info.shop && info.shop.name) || "AMER STORE"), "ok");
     await pullBootstrap();
     await refreshLocal();
     state.route = "home";
@@ -226,7 +226,7 @@ function viewPair() {
 
   <div class="card">
     <h1>Associer le téléphone</h1>
-    <p class="muted small">Sur le PC : <b>Paramètres → Application mobile → Générer le QR</b>, puis scannez-le avec ce téléphone.</p>
+    <p class="muted small">Sur le PC : ouvrez l'onglet <b>Téléphone</b> (le QR y est déjà affiché), puis scannez-le avec ce téléphone.</p>
     <button class="btn primary block" id="btn-scanqr">📷 Scanner le QR du PC</button>
   </div>
 
@@ -257,6 +257,8 @@ function viewHome() {
     Les produits en attente sont conservés.</p>
     <button class="btn sm block" data-go="pair">Scanner le nouveau QR</button>
   </div>` : ""}
+
+  ${problemsHome()}
 
   <div class="hero">
     <button class="btn primary big block" data-go="new">＋ Nouveau produit</button>
@@ -353,9 +355,9 @@ function viewSettings() {
 
   <div class="card">
     <h2>Installation</h2>
-    <p class="small muted">Ajoutez l'application à l'écran d'accueil pour l'ouvrir en plein écran, comme une application.</p>
-    <button class="btn block" id="btn-install">Installer sur le téléphone</button>
-    <p class="tiny muted" style="margin-top:8px">Chrome Android : menu ⋮ → « Ajouter à l'écran d'accueil ». iPhone : Partager → « Sur l'écran d'accueil ».</p>
+    <p class="small muted">Installez l'application pour l'ouvrir en plein écran, sans la barre du navigateur.</p>
+    <button class="btn primary block" id="btn-install">Installer l'application</button>
+    <p class="tiny muted" style="margin-top:8px">Si le téléphone ne propose rien : Chrome ⋮ → « Installer l'application » (sur iPhone : Partager → « Sur l'écran d'accueil »).</p>
   </div>
 
   <div class="card">
@@ -379,16 +381,7 @@ function viewNew() {
     <div class="grow"><div class="brand-name">Nouveau produit</div><div class="brand-sub">photo · code · prix</div></div>
   </div>
 
-  <div class="card">
-    <div class="photo-box" id="photo-box">
-      ${state.photoUrl ? `<img src="${state.photoUrl}" alt="Photo du produit">` : `<div class="photo-empty">Aucune photo<br><span class="tiny">Le produit sera enregistré avec une image par défaut</span></div>`}
-    </div>
-    <div class="btn-row" style="margin-top:10px">
-      <button class="btn grow" id="btn-photo">📷 Prendre la photo</button>
-      <button class="btn sm ghost" id="btn-photo-clear">Retirer</button>
-    </div>
-    <input type="file" id="photo-input" accept="image/*" capture="environment" class="hidden">
-  </div>
+  <div class="card" id="photo-area">${photoArea()}</div>
 
   <div class="card">
     <div class="field">
@@ -554,9 +547,13 @@ function bindShell() {
     if (state.installEvent) {
       state.installEvent.prompt();
       state.installEvent = null;
-    } else {
-      toast("Utilisez le menu du navigateur → « Ajouter à l'écran d'accueil ».", "warn");
+      return;
     }
+    showProblem("Installer l'application", [
+      "Le navigateur n'a pas proposé l'installation directe.",
+      "Android (Chrome) : menu ⋮ en haut à droite → « Installer l'application ». S'il n'y a que « Ajouter à l'écran d'accueil », prenez-le : l'icône AMER s'ajoute quand même.",
+      "iPhone (Safari) : bouton Partager → « Sur l'écran d'accueil ».",
+    ], [{ label: "J'ai compris", kind: "ghost" }], "info");
   });
 
   const reassoc = $("#btn-reassoc");
@@ -602,34 +599,7 @@ function bindNew() {
   const back = $("#btn-back");
   if (back) back.addEventListener("click", () => navigate("home"));
 
-  const photoButton = $("#btn-photo");
-  const photoInput = $("#photo-input");
-  if (photoButton && photoInput) {
-    photoButton.addEventListener("click", () => photoInput.click());
-    photoInput.addEventListener("change", async () => {
-      const file = photoInput.files && photoInput.files[0];
-      if (!file) return;
-      try {
-        const blob = await resizePhoto(file);
-        state.photo = blob;
-        if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
-        state.photoUrl = URL.createObjectURL(blob);
-        const box = $("#photo-box");
-        if (box) box.innerHTML = `<img src="${state.photoUrl}" alt="Photo du produit">`;
-      } catch (error) {
-        toast("Photo illisible", "err");
-      }
-    });
-  }
-
-  const clear = $("#btn-photo-clear");
-  if (clear) clear.addEventListener("click", () => {
-    state.photo = null;
-    if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
-    state.photoUrl = "";
-    const box = $("#photo-box");
-    if (box) box.innerHTML = `<div class="photo-empty">Aucune photo<br><span class="tiny">Le produit sera enregistré sans image</span></div>`;
-  });
+  bindPhotoControls();
 
   const scanButton = $("#btn-scan");
   if (scanButton) scanButton.addEventListener("click", () => openScanner("barcode"));
@@ -664,10 +634,12 @@ function resizePhoto(file, max = 1280, quality = 0.82) {
 
 /* ---------------------------------------------------------------- lecture --- */
 let scannerOpen = false;
+let scanKind = "barcode";
 
 async function openScanner(kind) {
   const overlay = $("#overlay");
   if (!overlay) return;
+  scanKind = kind;
   scannerOpen = true;
   overlay.classList.remove("hidden");
   overlay.innerHTML = `
@@ -675,22 +647,85 @@ async function openScanner(kind) {
       <video id="scan-video" playsinline muted></video>
       <div class="scan-frame"></div>
       <div class="scan-bar">
-        <span id="scan-msg">Placez le code dans le cadre…</span>
-        <span class="grow"></span>
+        <span class="grow" id="scan-msg">Placez le code dans le cadre…</span>
         <button class="btn sm ghost" id="scan-close">Fermer</button>
       </div>
+      <div class="scan-alt">
+        <button class="btn block" id="scan-photo">📷 Prendre le code en photo</button>
+      </div>
+      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
     </div>`;
-  $("#scan-close").addEventListener("click", closeScanner);
+  bindScanControls();
+
+  // Autorisation deja refusee : on ne tente pas un echec, on explique tout de suite.
+  if ((await scan.permission()) === "denied") {
+    showScanHelp("La caméra est bloquée pour ce site. Ce n'est pas grave : la photo du code marche toujours.");
+    return;
+  }
 
   try {
     const ok = await scan.start($("#scan-video"), kind, (value) => onScanned(kind, value));
-    if (!ok) {
-      $("#scan-msg").textContent = "Lecture camera non disponible sur ce téléphone : saisissez le code à la main.";
-    }
+    if (!ok) showScanHelp("Ce téléphone ne lit pas les codes en direct : prenez plutôt une photo du code.");
   } catch (error) {
-    $("#scan-msg").textContent = error.message || "Camera indisponible.";
-    toast(error.message || "Camera indisponible", "err");
-    window.setTimeout(closeScanner, 2600);
+    showScanHelp(scanHelpText(error));
+  }
+}
+
+function scanHelpText(error) {
+  if (!error) return "";
+  if (error.code === "denied") return "La caméra est bloquée pour ce site. Ce n'est pas grave : la photo du code marche toujours.";
+  if (error.code === "nocamera") return "Aucune caméra utilisable sur ce téléphone.";
+  if (error.code === "busy") return "La caméra est occupée par une autre application. Fermez-la, puis réessayez.";
+  return error.message || "Caméra indisponible.";
+}
+
+function bindScanControls() {
+  const close = $("#scan-close");
+  if (close) close.addEventListener("click", closeScanner);
+  const photo = $("#scan-photo");
+  const input = $("#scan-input");
+  if (photo && input) {
+    photo.addEventListener("click", () => input.click());
+    input.addEventListener("change", () => onScanPhoto(input));
+  }
+}
+
+/** Ecran de secours : on explique calmement et on propose la photo, qui marche toujours. */
+function showScanHelp(reason) {
+  scan.stop();
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  overlay.innerHTML = `
+    <div class="scan-help">
+      <div class="scan-help-ico">📷</div>
+      <h2>Prenez le code en photo</h2>
+      <p class="small">${esc(reason || "")}</p>
+      <p class="small muted">Le bouton ci-dessous ouvre l'appareil photo du téléphone : aucune autorisation n'est demandée. C'est exactement comme « Prendre la photo », donc ça marche aussi.</p>
+      <button class="btn primary big block" id="scan-photo">Prendre la photo du code</button>
+      <button class="btn ghost block" id="scan-close">Fermer</button>
+      <p class="tiny muted center" id="scan-note"></p>
+      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
+    </div>`;
+  bindScanControls();
+}
+
+async function onScanPhoto(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const note = $("#scan-note") || $("#scan-msg");
+  if (note) note.textContent = "Lecture de la photo…";
+  try {
+    const value = await scan.detectImage(file, scanKind);
+    if (!value) {
+      if (note) note.textContent = "Aucun code lisible sur cette photo. Rapprochez-vous du code et recommencez.";
+      input.value = "";
+      return;
+    }
+    closeScanner();
+    onScanned(scanKind, value);
+  } catch (error) {
+    if (note) note.textContent = (error.message || "Lecture impossible.") + " Saisissez le code à la main.";
+    input.value = "";
   }
 }
 
@@ -768,15 +803,131 @@ async function saveProduct() {
   if (button) { button.disabled = true; button.textContent = "Enregistrement…"; }
   try {
     await sync.enqueue(draft, state.photo);
-    toast("Produit gardé sur le téléphone. Envoi…", "ok");
+    toast("Produit enregistré sur le téléphone.", "ok");
     await refreshLocal();
     state.route = "home";
     render();
-    flushNow();
+    await flushNow();
   } catch (error) {
-    toast("Enregistrement impossible sur le téléphone.", "err");
     if (button) { button.disabled = false; button.textContent = "Enregistrer et envoyer"; }
+    // Un echec d'enregistrement ne doit JAMAIS passer inapercu : on bloque
+    // l'ecran avec une explication claire, et rien n'est perdu a l'ecran.
+    showProblem("Le produit n'a PAS été enregistré", [
+      "Rien n'est perdu : tout ce que vous avez tapé est encore à l'écran.",
+      "Raison : " + ((error && error.message) || "la mémoire du téléphone est peut-être pleine."),
+    ], [
+      { label: "Réessayer", run: () => saveProduct() },
+      { label: "Fermer", kind: "ghost" },
+    ]);
   }
+}
+
+/* -------------------------------------------------- aide a l'ecran sauvegarde */
+function photoArea() {
+  const input = `<input type="file" id="photo-input" accept="image/*" capture="environment" class="hidden">`;
+  if (!state.photoUrl) {
+    // Aucun apercu vide : une seule grande action, comme sur un appareil photo.
+    return `
+      <button class="btn primary big block" id="btn-photo">📷 Prendre une photo</button>
+      <p class="tiny muted center" style="margin:10px 0 0">Facultatif — mais une photo aide à reconnaître le produit.</p>
+      ${input}`;
+  }
+  return `
+    <div class="photo-taken"><img src="${state.photoUrl}" alt="Photo du produit"></div>
+    <div class="btn-row" style="margin-top:10px">
+      <button class="btn grow" id="btn-photo">🔄 Changer la photo</button>
+      <button class="btn sm ghost" id="btn-photo-clear">Retirer</button>
+    </div>
+    ${input}`;
+}
+
+function paintPhotoArea() {
+  const area = $("#photo-area");
+  if (!area) return;
+  area.innerHTML = photoArea();
+  bindPhotoControls();
+}
+
+function bindPhotoControls() {
+  const button = $("#btn-photo");
+  const input = $("#photo-input");
+  if (button && input) {
+    button.addEventListener("click", () => input.click());
+    input.addEventListener("change", async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = "Préparation de la photo…";
+      try {
+        state.photo = await resizePhoto(file);
+        if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+        state.photoUrl = URL.createObjectURL(state.photo);
+        paintPhotoArea();
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = label;
+        showProblem("La photo n'a pas pu être gardée", [
+          "La photo est peut-être illisible ou trop lourde pour ce téléphone.",
+          "Vous pouvez réessayer, ou enregistrer le produit sans photo.",
+        ], [
+          { label: "Reprendre la photo", run: () => input.click() },
+          { label: "Continuer sans photo", kind: "ghost" },
+        ]);
+      }
+    });
+  }
+
+  const clear = $("#btn-photo-clear");
+  if (clear) clear.addEventListener("click", () => {
+    state.photo = null;
+    if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+    state.photoUrl = "";
+    paintPhotoArea();
+  });
+}
+
+function problemsHome() {
+  const problems = state.drafts.filter((item) => item.status === "error" || item.status === "duplicate");
+  if (!problems.length) return "";
+  const plural = problems.length > 1;
+  return `
+  <div class="card warn-card">
+    <b>${problems.length} produit${plural ? "s" : ""} n'${plural ? "ont" : "a"} pas pu être envoyé${plural ? "s" : ""}</b>
+    <p class="small" style="margin:6px 0 10px">Ils sont gardés sur le téléphone : rien n'est perdu. Appuyez pour voir la raison.</p>
+    <button class="btn sm block" data-go="drafts">Voir la file d'envoi</button>
+  </div>`;
+}
+
+/* ------------------------------------------------- message tres visible ---- */
+/**
+ * Affiche un message plein ecran impossible a rater (erreur ou explication).
+ * L'utilisateur doit appuyer sur un bouton pour continuer : aucune erreur
+ * importante ne disparait toute seule.
+ */
+function showProblem(title, lines, actions, tone = "error") {
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  const buttons = (actions && actions.length ? actions : [{ label: "Fermer", kind: "ghost" }]);
+  if (!buttons.some((action) => action.kind === "ghost")) buttons.push({ label: "Fermer", kind: "ghost" });
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = `
+    <div class="problem ${tone === "info" ? "info" : ""}">
+      <div class="problem-ico">${tone === "info" ? "ℹ" : "!"}</div>
+      <h2>${esc(title)}</h2>
+      ${lines.map((line) => `<p class="small">${esc(line)}</p>`).join("")}
+      <div class="problem-actions">
+        ${buttons.map((action, index) => `<button class="btn ${action.kind || "primary"} block" data-problem="${index}">${esc(action.label)}</button>`).join("")}
+      </div>
+    </div>`;
+  overlay.querySelectorAll("[data-problem]").forEach((element) => {
+    element.addEventListener("click", () => {
+      const action = buttons[Number(element.getAttribute("data-problem"))];
+      overlay.classList.add("hidden");
+      overlay.innerHTML = "";
+      if (action && typeof action.run === "function") action.run();
+    });
+  });
 }
 
 /* ------------------------------------------------------------------ demarrage */
@@ -791,6 +942,10 @@ function captureInstallPrompt() {
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     state.installEvent = event;
+  });
+  window.addEventListener("appinstalled", () => {
+    state.installEvent = null;
+    toast("Application installée sur le téléphone.", "ok");
   });
 }
 
