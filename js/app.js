@@ -250,6 +250,14 @@ function viewPair() {
 function viewHome() {
   return `
   ${header()}
+  ${state.online === false ? `
+  <div class="card" style="border-color:#7f1d1d;background:#2a0f12;margin-bottom:12px">
+    <b>PC injoignable</b>
+    <p class="small" style="margin:6px 0 10px">Si le PC a redémarré, son adresse publique a changé.
+    Les produits en attente sont conservés.</p>
+    <button class="btn sm block" data-go="pair">Scanner le nouveau QR</button>
+  </div>` : ""}
+
   <div class="hero">
     <button class="btn primary big block" data-go="new">＋ Nouveau produit</button>
     <div class="btn-row">
@@ -352,7 +360,10 @@ function viewSettings() {
 
   <div class="card">
     <h2>Association</h2>
-    <p class="small muted">Réservé en cas de changement de téléphone ou de PC.</p>
+    <p class="small muted">Sur le plan ngrok gratuit, l'adresse du PC change quand il redémarre :
+    rescannez alors le QR. Les produits en attente ne sont pas perdus.</p>
+    <button class="btn block" id="btn-reassoc">Réassocier (nouveau QR du PC)</button>
+    <div class="sep"></div>
     <button class="btn danger block" id="btn-forget">Oublier cet appareil</button>
   </div>
 
@@ -546,6 +557,13 @@ function bindShell() {
     } else {
       toast("Utilisez le menu du navigateur → « Ajouter à l'écran d'accueil ».", "warn");
     }
+  });
+
+  const reassoc = $("#btn-reassoc");
+  if (reassoc) reassoc.addEventListener("click", () => {
+    state.pairing = { base: "", code: "" };
+    state.route = "pair";
+    render();
   });
 
   const forget = $("#btn-forget");

@@ -31,6 +31,15 @@ statiques.
 Paramètres → **Application mobile** : installer ngrok, démarrer le tunnel,
 « Générer le QR », puis scanner ce QR avec le téléphone.
 
+## Adresse du PC (plan ngrok gratuit)
+
+Avec le plan gratuit, ngrok attribue une adresse aléatoire à chaque
+démarrage de l'agent : si le PC redémarre, l'ancienne adresse ne répond plus.
+L'application affiche alors « PC injoignable » et propose de **rescanner le QR**
+(réglages → « Réassocier »). Les produits en attente restent sur le téléphone.
+Un domaine fixe (adresse stable) demande un plan ngrok payant, ou un autre
+tunnel (Cloudflare avec domaine, Tailscale).
+
 ## Sécurité
 
 - Le PC n'expose qu'une API dédiée (`/m/api/*`), jamais l'interface de caisse.
