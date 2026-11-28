@@ -719,7 +719,7 @@ function openNew(barcode) {
 function bindPair() {
   const scanButton = $("#btn-scanqr");
   // Le QR d'association contient deja l'adresse du PC : inutile de la tester avant.
-  if (scanButton) scanButton.addEventListener("click", () => openScanner("qr", applyPairQr));
+  if (scanButton) scanButton.addEventListener("click", () => startScan("qr", applyPairQr));
 
   const pairButton = $("#btn-pair");
   if (pairButton) pairButton.addEventListener("click", pairNow);
@@ -766,6 +766,14 @@ function resizePhoto(file, max = 1280, quality = 0.82) {
 let scannerOpen = false;
 let scanKind = "barcode";
 let scanHandler = null;
+let scanWatch = null;
+let cameraIdle = 0;
+
+// Camera en veille : coupee des que l'application passe en arriere-plan.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { window.clearTimeout(cameraIdle); scan.stopCamera(); }
+});
+window.addEventListener("pagehide", () => scan.stopCamera());
 
 /** Le PC repond-il ? Le telephone ne scanne que s'il peut vraiment agir. */
 async function desktopReady(force) {
@@ -787,58 +795,194 @@ async function desktopReady(force) {
   }
 }
 
-/** Verifie le PC AVANT d'ouvrir l'appareil photo : pas de scan dans le vide. */
-async function scanWithDesktop(kind, onValue) {
-  if (await desktopReady(true)) {
-    openScanner(kind, onValue);
+/**
+ * Ouvre la camera EN DIRECT.
+ * L'appel a getUserMedia part d'ici, donc dans le geste de l'utilisateur et
+ * avant tout await : c'est ce qui evite le message bloquant de Chrome
+ * « Ce site ne peut pas demander votre autorisation ».
+ */
+function startScan(kind, onValue) {
+  if (!scan.canScanLive()) {
+    openScanner(kind, onValue, null);
     return;
   }
-  showProblem("Le PC ne répond pas", [
-    "Le scan est inutile : sans le PC, le produit ne peut pas être enregistré et le prix ne peut pas être lu.",
-    "Vérifiez que l'application AMER STORE est ouverte sur le PC (même réduite dans la barre des tâches) et que le téléphone a du réseau.",
-  ], [
-    { label: "Réessayer", run: () => scanWithDesktop(kind, onValue) },
-    { label: "Fermer", kind: "ghost" },
-  ], "info");
+  openScanner(kind, onValue, scan.openCamera(kind));
 }
 
-function openScanner(kind, onValue) {
-  const overlay = $("#overlay");
-  if (!overlay) return;
-  scanKind = kind;
-  scanHandler = onValue || null;
-  scannerOpen = true;
-  overlay.classList.remove("hidden");
-  // Aucune camera en direct : uniquement l'appareil photo du telephone, qui ne
-  // demande aucune autorisation au navigateur (donc rien ne peut etre bloque).
-  overlay.innerHTML = `
-    <div class="scan-help">
-      <div class="scan-help-ico">📷</div>
-      <h2>${kind === "qr" ? "Scanner le QR du PC" : "Scanner un code"}</h2>
-      <p class="small">Le bouton ouvre l'appareil photo du téléphone. Aucune autorisation n'est demandée : il n'y a rien qui puisse être bloqué.</p>
-      <button class="btn primary big block" id="scan-photo">📷 Prendre la photo du code</button>
-      <p class="tiny muted center" id="scan-note">Posez le code à plat, à 20 cm, bien éclairé.</p>
-      ${kind === "qr" ? "" : `
+/**
+ * Le PC est verifie EN MEME TEMPS que l'ouverture de la camera : le scan
+ * demarre tout de suite, et si le PC ne repond pas on previent avant que
+ * l'utilisateur ait perdu son temps.
+ */
+function scanWithDesktop(kind, onValue) {
+  startScan(kind, onValue);
+  desktopReady(true).then((ready) => {
+    if (ready || !scannerOpen) return;
+    closeScanner();
+    scan.stopCamera();
+    showProblem("Le PC ne répond pas", [
+      "Le scan est inutile : sans le PC, le produit ne peut pas être enregistré et le prix ne peut pas être lu.",
+      "Vérifiez que l'application AMER STORE est ouverte sur le PC (même réduite dans la barre des tâches) et que le téléphone a du réseau.",
+    ], [
+      { label: "Réessayer", run: () => scanWithDesktop(kind, onValue) },
+      { label: "Fermer", kind: "ghost" },
+    ], "info");
+  });
+}
+
+function manualScanMarkup(kind) {
+  if (kind === "qr") return "";
+  return `
       <div class="sep"></div>
       <div class="field" style="margin-bottom:10px">
         <label for="scan-manual">Ou tapez le code à la main</label>
         <input id="scan-manual" inputmode="numeric" autocomplete="off" placeholder="Code-barres">
       </div>
-      <button class="btn block" id="scan-manual-ok">Valider ce code</button>`}
-      <button class="btn ghost block" id="scan-close">Fermer</button>
-      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
-    </div>`;
-  bindScanControls();
+      <button class="btn block" id="scan-manual-ok">Valider ce code</button>`;
 }
 
-function bindScanControls() {
+const scanInputMarkup = `<input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">`;
+
+/** Ecran "camera en direct" : la lecture se fait toute seule, sans photo. */
+function liveScanMarkup(kind) {
+  return `
+    <div class="scanner">
+      <video id="scan-video" playsinline muted autoplay></video>
+      <div class="scan-frame"></div>
+      <div class="scan-top"><button class="btn sm ghost" id="scan-close">Fermer</button></div>
+      <p class="scan-status" id="scan-status">Ouverture de la caméra…</p>
+      <div class="scan-alt">
+        <button class="btn sm block" id="scan-photo">📷 Prendre une photo du code</button>
+      </div>
+      ${kind === "qr" ? "" : `
+      <div class="scan-bar">
+        <input id="scan-manual" class="scan-input" inputmode="numeric" autocomplete="off" placeholder="Ou tapez le code">
+        <button class="btn sm" id="scan-manual-ok">OK</button>
+      </div>`}
+      ${scanInputMarkup}
+    </div>`;
+}
+
+/** Ecran de secours : telephones sans lecture en direct (iPhone, Firefox). */
+function photoScanMarkup(kind) {
+  return `
+    <div class="scan-help">
+      <div class="scan-help-ico">📷</div>
+      <h2>${kind === "qr" ? "Scanner le QR du PC" : "Scanner un code"}</h2>
+      <p class="small">Ce téléphone ne sait pas lire les codes en direct : prenez le code en photo, il est lu tout de suite. Aucune autorisation n'est demandée.</p>
+      <button class="btn primary big block" id="scan-photo">📷 Prendre la photo du code</button>
+      <p class="tiny muted center" id="scan-note">Posez le code à plat, à 20 cm, bien éclairé.</p>
+      ${manualScanMarkup(kind)}
+      <button class="btn ghost block" id="scan-close">Fermer</button>
+      ${scanInputMarkup}
+    </div>`;
+}
+
+/** Ecran d'erreur camera : on explique, et on propose toujours une issue. */
+function cameraScanMarkup(kind, error) {
+  const message = (error && error.message) || "La caméra n'a pas pu s'ouvrir.";
+  const hint = (error && error.hint) || "Prenez le code en photo : cette lecture fonctionne toujours.";
+  return `
+    <div class="scan-help">
+      <div class="scan-help-ico">📷</div>
+      <h2>Caméra indisponible</h2>
+      <p class="small">${esc(message)}</p>
+      <p class="small muted">${esc(hint)}</p>
+      <button class="btn primary big block" id="scan-retry">Réessayer</button>
+      <button class="btn block" id="scan-photo">📷 Prendre une photo du code</button>
+      ${manualScanMarkup(kind)}
+      <button class="btn ghost block" id="scan-close">Fermer</button>
+      ${scanInputMarkup}
+    </div>`;
+}
+
+function openScanner(kind, onValue, cameraPromise) {
+  if (!scan.canScanLive()) { openPhotoScanner(kind, onValue); return; }
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  scanKind = kind;
+  scanHandler = onValue || null;
+  scannerOpen = true;
+  window.clearTimeout(cameraIdle);
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = liveScanMarkup(kind);
+  bindScanner();
+  attachCamera(cameraPromise || scan.openCamera(kind));
+}
+
+/** Secours photo : on libere la camera puis on passe par l'appareil photo. */
+function openPhotoScanner(kind, onValue) {
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  scanKind = kind;
+  scanHandler = onValue || null;
+  scannerOpen = true;
+  window.clearTimeout(cameraIdle);
+  if (scanWatch) { scanWatch(); scanWatch = null; }
+  // La camera du telephone doit etre libre, sinon l'application photo la
+  // trouve occupee et refuse de s'ouvrir.
+  scan.stopCamera();
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = photoScanMarkup(kind);
+  bindScanner();
+}
+
+/** Branche la camera sur la video, puis lance la lecture en continu. */
+async function attachCamera(cameraPromise) {
+  const status = $("#scan-status");
+  try {
+    const media = await cameraPromise;
+    const video = $("#scan-video");
+    if (!scannerOpen || !video) return;
+    video.srcObject = media;
+    const playing = video.play();
+    if (playing && typeof playing.catch === "function") playing.catch(() => undefined);
+    if (status) {
+      status.textContent = scanKind === "qr"
+        ? "Visez le QR code affiché sur le PC."
+        : "Visez le code-barres : la lecture est automatique.";
+    }
+    const watcher = await scan.watch(video, scanKind, (value) => finishScan(value));
+    if (!scannerOpen) { watcher(); return; }
+    if (scanWatch) scanWatch();
+    scanWatch = watcher;
+  } catch (error) {
+    if (!scannerOpen || !error || error.code === "cancelled") return;
+    const overlay = $("#overlay");
+    if (!overlay) return;
+    overlay.innerHTML = cameraScanMarkup(scanKind, error);
+    bindScanner();
+  }
+}
+
+function bindScanner() {
   const close = $("#scan-close");
   if (close) close.addEventListener("click", closeScanner);
+
+  const retry = $("#scan-retry");
+  if (retry) retry.addEventListener("click", () => {
+    const overlay = $("#overlay");
+    if (!overlay) return;
+    if (!scan.canScanLive()) { openScanner(scanKind, scanHandler, null); return; }
+    // Nouvelle demande depuis un vrai appui : Chrome accepte de l'afficher.
+    const camera = scan.openCamera(scanKind);
+    overlay.innerHTML = liveScanMarkup(scanKind);
+    bindScanner();
+    attachCamera(camera);
+  });
 
   const photo = $("#scan-photo");
   const input = $("#scan-input");
   if (photo && input) {
-    photo.addEventListener("click", () => input.click());
+    photo.addEventListener("click", () => {
+      if ($("#scan-video")) {
+        openPhotoScanner(scanKind, scanHandler);
+        const again = $("#scan-photo");
+        if (again) again.click();
+        return;
+      }
+      input.click();
+    });
     input.addEventListener("change", () => onScanPhoto(input));
   }
 
@@ -881,7 +1025,7 @@ function applyBarcode(value) {
 async function onScanPhoto(input) {
   const file = input.files && input.files[0];
   if (!file) return;
-  const note = $("#scan-note");
+  const note = $("#scan-note") || $("#scan-status");
   const button = $("#scan-photo");
   if (button) button.disabled = true;
   if (note) note.textContent = "Lecture de la photo…";
@@ -907,17 +1051,22 @@ async function onScanPhoto(input) {
 
 function closeScanner() {
   scannerOpen = false;
+  if (scanWatch) { scanWatch(); scanWatch = null; }
   const overlay = $("#overlay");
   if (overlay) {
     overlay.classList.add("hidden");
     overlay.innerHTML = "";
   }
+  // La camera reste ouverte 20 s : rescanner ensuite est instantane.
+  window.clearTimeout(cameraIdle);
+  cameraIdle = window.setTimeout(() => { if (!scannerOpen) scan.stopCamera(); }, 20000);
 }
 
-/** Un code a ete lu (photo) ou tape : on ferme l'ecran et on rend la valeur. */
+/** Un code a ete lu (camera, photo) ou tape : on ferme et on rend la valeur. */
 function finishScan(value) {
   const handler = scanHandler;
   scanHandler = null;
+  if (scanWatch) { scanWatch(); scanWatch = null; }
   closeScanner();
   if (handler) handler(value);
 }
