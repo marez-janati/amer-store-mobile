@@ -351,3 +351,27 @@ input[inputmode="decimal"], input[inputmode="numeric"] { font-variant-numeric: t
   background: #2a1c05;
 }
 .warn-card b { color: #fde68a; }
+
+/* --------------------------------------------- verifier un prix (scan) --- */
+/* Les deux fonctions principales ont la meme taille : ajouter un produit,
+   verifier un prix. Rien d'autre a chercher sur l'accueil. */
+.feature-price {
+  background: var(--card-2);
+  border-color: var(--line);
+}
+.price-card { border-color: var(--accent-2); background: #0d2b2a; }
+.price-name { font-size: 16px; font-weight: 700; color: #ccfbf1; }
+.price-value {
+  font-size: 44px;
+  font-weight: 900;
+  line-height: 1.1;
+  letter-spacing: -1px;
+  color: #5eead4;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 10px;
+}
+.price-card .kv span:last-child { color: #ccfbf1; }
+
+/* Le champ "tapez le code" du scanner reste simple et lisible. */
+.scan-help .field { margin-bottom: 0; }
+.scan-help .field input { text-align: center; font-size: 18px; letter-spacing: 1px; }

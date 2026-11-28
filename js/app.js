@@ -23,6 +23,9 @@ const state = {
   photoUrl: "",
   installEvent: null,
   busy: false,
+  reachable: null,
+  priceResult: null,
+  appUrl: "",
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -173,14 +176,7 @@ async function flushNow() {
 
 async function checkOnline() {
   if (!api.isPaired()) return;
-  try {
-    await api.ping();
-    state.online = true;
-    setChip("en ligne", "on");
-  } catch (_) {
-    state.online = false;
-    setChip("hors ligne", "off");
-  }
+  await desktopReady(true);
 }
 
 /* ------------------------------------------------------------------ ecrans -- */
@@ -209,6 +205,7 @@ function nav() {
     </button>`;
   return `<nav class="nav">
     ${item("home", "⌂", "Accueil", 0)}
+    ${item("price", "🔎", "Prix", 0)}
     ${item("drafts", "⇪", "À envoyer", pending)}
     ${item("settings", "⚙", "Réglages", 0)}
   </nav>`;
@@ -250,18 +247,14 @@ function viewPair() {
 function viewHome() {
   return `
   ${header()}
-  ${state.online === false ? `
-  <div class="card" style="border-color:#7f1d1d;background:#2a0f12;margin-bottom:12px">
-    <b>PC injoignable</b>
-    <p class="small" style="margin:6px 0 10px">Si le PC a redémarré, son adresse publique a changé.
-    Les produits en attente sont conservés.</p>
-    <button class="btn sm block" data-go="pair">Scanner le nouveau QR</button>
-  </div>` : ""}
+
+  ${state.online === false ? offlineCard() : ""}
 
   ${problemsHome()}
 
   <div class="hero">
-    <button class="btn primary big block" data-go="new">＋ Nouveau produit</button>
+    <button class="btn primary big block" data-go="new">＋ Ajouter un produit</button>
+    <button class="btn big block feature-price" data-go="price">🔎 Vérifier un prix</button>
     <div class="btn-row">
       <button class="btn grow" data-go="drafts">À envoyer : ${state.drafts.length}</button>
       <button class="btn grow" id="btn-refresh">Actualiser</button>
@@ -270,7 +263,8 @@ function viewHome() {
 
   <div class="card">
     <div class="kv"><span>Envoyés aujourd'hui</span><span>${state.sentToday}</span></div>
-    <div class="kv"><span>Produits en cache</span><span>${state.products.length}</span></div>
+    <div class="kv"><span>Produits sur le téléphone</span><span>${state.products.length}</span></div>
+    <div class="kv"><span>PC</span><span>${state.online === false ? "ne répond pas" : state.online ? "joignable" : "vérification…"}</span></div>
   </div>
 
   <div class="card">
@@ -279,6 +273,94 @@ function viewHome() {
     </div>
     <div id="plist" class="list"></div>
   </div>`;
+}
+
+function offlineCard() {
+  return `
+  <div class="card warn-card">
+    <b>Le PC ne répond pas</b>
+    <p class="small" style="margin:6px 0 10px">Vérifiez que l'application AMER STORE est ouverte sur le PC (même réduite dans la barre des tâches) et que le téléphone a du réseau. Les produits déjà enregistrés sur le téléphone sont gardés.</p>
+    <button class="btn sm block" id="btn-retry">Réessayer</button>
+  </div>`;
+}
+
+/* ------------------------------------------------------- verifier un prix -- */
+function viewPrice() {
+  const result = state.priceResult;
+  return `
+  ${header()}
+  <h1>Vérifier un prix</h1>
+  <p class="muted small">Scannez le code : l'application vérifie d'abord que le PC répond, puis affiche le prix.</p>
+
+  <div class="card">
+    <button class="btn primary big block" id="btn-price-scan">📷 Scanner un code</button>
+    <p class="tiny muted center" style="margin:10px 0 0">Pas de scanner ? Tapez le code ou cherchez par nom plus bas.</p>
+  </div>
+
+  ${result ? priceCard(result) : ""}
+
+  <div class="card flat">
+    <h2>Code à la main</h2>
+    <div class="field" style="margin-bottom:10px">
+      <input id="f-price-code" inputmode="numeric" autocomplete="off" placeholder="Code-barres">
+    </div>
+    <button class="btn block" id="btn-price-code">Voir le prix</button>
+  </div>
+
+  <div class="card">
+    <h2>Par nom</h2>
+    <div class="field" style="margin-bottom:8px">
+      <input id="q" placeholder="Nom du produit…" autocomplete="off">
+    </div>
+    <div id="plist" class="list"></div>
+  </div>`;
+}
+
+function priceCard(result) {
+  if (result.found) {
+    const product = result.product || {};
+    return `
+    <div class="card price-card">
+      <div class="price-name">${esc(product.name || "")}</div>
+      <div class="price-value">${money(product.price)}</div>
+      <div class="kv"><span>Stock</span><span>${Number(product.stock || 0)} ${esc(product.unit || "")}</span></div>
+      <div class="kv"><span>Code-barres</span><span>${esc(product.barcode || result.barcode || "—")}</span></div>
+    </div>`;
+  }
+  return `
+  <div class="card warn-card">
+    <b>Ce code n'est pas encore sur le PC</b>
+    <p class="small" style="margin:6px 0 10px">Code ${esc(result.barcode || "")} : aucun produit ne le porte.</p>
+    <button class="btn block" id="btn-price-add">＋ Ajouter ce produit</button>
+  </div>`;
+}
+
+async function lookupPrice(code) {
+  const clean = String(code || "").trim();
+  if (!clean) { toast("Tapez ou scannez un code.", "warn"); return; }
+  setBusy(true, "recherche…");
+  try {
+    const result = await api.lookup(clean);
+    state.reachable = true;
+    state.online = true;
+    state.priceResult = result && result.found
+      ? { found: true, product: result.product, barcode: clean }
+      : { found: false, barcode: clean };
+    if (state.route !== "price") state.route = "price";
+    render();
+  } catch (error) {
+    state.online = false;
+    setChip("hors ligne", "off");
+    showProblem("Prix indisponible", [
+      "Le PC n'a pas répondu : le prix ne peut pas être vérifié.",
+      "Vérifiez que l'application tourne sur le PC, puis réessayez.",
+    ], [
+      { label: "Réessayer", run: () => lookupPrice(clean) },
+      { label: "Fermer", kind: "ghost" },
+    ], "info");
+  } finally {
+    setBusy(false);
+  }
 }
 
 function productRow(product) {
@@ -355,21 +437,30 @@ function viewSettings() {
 
   <div class="card">
     <h2>Installation</h2>
-    <p class="small muted">Installez l'application pour l'ouvrir en plein écran, sans la barre du navigateur.</p>
+    <p class="small muted">L'application s'installe depuis son adresse permanente, pas depuis le tunnel : c'est la seule adresse où Android accepte une vraie installation.</p>
     <button class="btn primary block" id="btn-install">Installer l'application</button>
-    <p class="tiny muted" style="margin-top:8px">Si le téléphone ne propose rien : Chrome ⋮ → « Installer l'application » (sur iPhone : Partager → « Sur l'écran d'accueil »).</p>
+    ${state.appUrl ? `<div class="kv"><span>Adresse d'installation</span><span style="word-break:break-all">${esc(state.appUrl)}</span></div>` : ""}
+    ${installElsewhere() ? `<button class="btn block" id="btn-open-app" style="margin-top:8px">Ouvrir l'adresse d'installation</button>` : ""}
+    <p class="tiny muted" style="margin-top:8px">Chrome ⋮ → « Installer l'application ». S'il ne propose que « Ajouter à l'écran d'accueil » : supprimez d'abord l'ancienne icône AMER de l'écran d'accueil, puis rouvrez cette page (iPhone : Partager → « Sur l'écran d'accueil »).</p>
   </div>
 
   <div class="card">
     <h2>Association</h2>
-    <p class="small muted">Sur le plan ngrok gratuit, l'adresse du PC change quand il redémarre :
-    rescannez alors le QR. Les produits en attente ne sont pas perdus.</p>
-    <button class="btn block" id="btn-reassoc">Réassocier (nouveau QR du PC)</button>
+    <p class="small muted">L'adresse du PC est maintenant permanente : plus besoin de rescanner le QR après un redémarrage.
+    « Réassocier » sert seulement si le téléphone a perdu l'association. Les produits en attente ne sont pas perdus.</p>
+    <button class="btn block" id="btn-reassoc">Réassocier (QR du PC)</button>
     <div class="sep"></div>
     <button class="btn danger block" id="btn-forget">Oublier cet appareil</button>
   </div>
 
   <p class="tiny muted center">AMER STORE — application mobile<br>Les photos et les produits restent sur votre PC.</p>`;
+}
+
+function installElsewhere() {
+  const target = String(state.appUrl || "").replace(/\/+$/, "");
+  if (!target) return false;
+  const here = (location.origin + location.pathname).replace(/\/+$/, "");
+  return target !== here;
 }
 
 function viewNew() {
@@ -438,10 +529,12 @@ function render() {
   if (!app) return;
   if (state.route === "pair") { app.innerHTML = viewPair(); bindPair(); return; }
   if (state.route === "new") { app.innerHTML = viewNew(); bindNew(); return; }
-  const body = state.route === "drafts" ? viewDrafts() : state.route === "settings" ? viewSettings() : viewHome();
+  const body = state.route === "price" ? viewPrice()
+    : state.route === "drafts" ? viewDrafts()
+      : state.route === "settings" ? viewSettings() : viewHome();
   app.innerHTML = body + nav();
   bindShell();
-  if (state.route === "home") renderProducts("");
+  if (state.route === "home" || state.route === "price") renderProducts("");
 }
 
 function renderProducts(filter) {
@@ -474,6 +567,31 @@ function bindShell() {
     await refreshLocal();
     render();
     refresh.disabled = false;
+  });
+
+  const retry = $("#btn-retry");
+  if (retry) retry.addEventListener("click", async () => {
+    retry.disabled = true;
+    await checkOnline();
+    render();
+  });
+
+  const priceScan = $("#btn-price-scan");
+  if (priceScan) priceScan.addEventListener("click", () => scanWithDesktop("barcode", (value) => lookupPrice(value)));
+
+  const priceCode = $("#btn-price-code");
+  if (priceCode) priceCode.addEventListener("click", () => {
+    const input = $("#f-price-code");
+    lookupPrice(input ? input.value : "");
+  });
+  const priceCodeInput = $("#f-price-code");
+  if (priceCodeInput) priceCodeInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); lookupPrice(priceCodeInput.value); }
+  });
+
+  const priceAdd = $("#btn-price-add");
+  if (priceAdd) priceAdd.addEventListener("click", () => {
+    openNew(state.priceResult && state.priceResult.barcode ? state.priceResult.barcode : "");
   });
 
   const search = $("#q");
@@ -551,9 +669,16 @@ function bindShell() {
     }
     showProblem("Installer l'application", [
       "Le navigateur n'a pas proposé l'installation directe.",
-      "Android (Chrome) : menu ⋮ en haut à droite → « Installer l'application ». S'il n'y a que « Ajouter à l'écran d'accueil », prenez-le : l'icône AMER s'ajoute quand même.",
+      "Android (Chrome) : menu ⋮ en haut à droite → « Installer l'application ». S'il n'y a que « Ajouter à l'écran d'accueil » : supprimez l'ancienne icône AMER, puis rouvrez cette page.",
       "iPhone (Safari) : bouton Partager → « Sur l'écran d'accueil ».",
     ], [{ label: "J'ai compris", kind: "ghost" }], "info");
+  });
+
+  const openApp = $("#btn-open-app");
+  if (openApp) openApp.addEventListener("click", () => {
+    if (!state.appUrl) return;
+    if (!window.confirm("Ouvrir l'adresse d'installation ? Il faudra peut-être réassocier le téléphone (scanner le QR du PC).")) return;
+    location.href = state.appUrl;
   });
 
   const reassoc = $("#btn-reassoc");
@@ -579,17 +704,22 @@ function navigate(route) {
   render();
 }
 
-function openNew() {
+function openNew(barcode) {
   state.photo = null;
   if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
   state.photoUrl = "";
   state.route = "new";
   render();
+  if (barcode) {
+    const field = $("#f-barcode");
+    if (field) field.value = barcode;
+  }
 }
 
 function bindPair() {
   const scanButton = $("#btn-scanqr");
-  if (scanButton) scanButton.addEventListener("click", () => openScanner("qr"));
+  // Le QR d'association contient deja l'adresse du PC : inutile de la tester avant.
+  if (scanButton) scanButton.addEventListener("click", () => openScanner("qr", applyPairQr));
 
   const pairButton = $("#btn-pair");
   if (pairButton) pairButton.addEventListener("click", pairNow);
@@ -602,7 +732,7 @@ function bindNew() {
   bindPhotoControls();
 
   const scanButton = $("#btn-scan");
-  if (scanButton) scanButton.addEventListener("click", () => openScanner("barcode"));
+  if (scanButton) scanButton.addEventListener("click", () => scanWithDesktop("barcode", applyBarcode));
 
   const save = $("#btn-save");
   if (save) save.addEventListener("click", saveProduct);
@@ -635,102 +765,147 @@ function resizePhoto(file, max = 1280, quality = 0.82) {
 /* ---------------------------------------------------------------- lecture --- */
 let scannerOpen = false;
 let scanKind = "barcode";
+let scanHandler = null;
 
-async function openScanner(kind) {
-  const overlay = $("#overlay");
-  if (!overlay) return;
-  scanKind = kind;
-  scannerOpen = true;
-  overlay.classList.remove("hidden");
-  overlay.innerHTML = `
-    <div class="scanner">
-      <video id="scan-video" playsinline muted></video>
-      <div class="scan-frame"></div>
-      <div class="scan-bar">
-        <span class="grow" id="scan-msg">Placez le code dans le cadre…</span>
-        <button class="btn sm ghost" id="scan-close">Fermer</button>
-      </div>
-      <div class="scan-alt">
-        <button class="btn block" id="scan-photo">📷 Prendre le code en photo</button>
-      </div>
-      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
-    </div>`;
-  bindScanControls();
-
-  // Autorisation deja refusee : on ne tente pas un echec, on explique tout de suite.
-  if ((await scan.permission()) === "denied") {
-    showScanHelp("La caméra est bloquée pour ce site. Ce n'est pas grave : la photo du code marche toujours.");
-    return;
-  }
-
+/** Le PC repond-il ? Le telephone ne scanne que s'il peut vraiment agir. */
+async function desktopReady(force) {
+  if (!api.isPaired()) return false;
+  if (state.reachable === true && !force) return true;
+  setChip("vérification…", null);
   try {
-    const ok = await scan.start($("#scan-video"), kind, (value) => onScanned(kind, value));
-    if (!ok) showScanHelp("Ce téléphone ne lit pas les codes en direct : prenez plutôt une photo du code.");
-  } catch (error) {
-    showScanHelp(scanHelpText(error));
+    const info = await api.ping();
+    state.reachable = true;
+    state.online = true;
+    if (info && info.app_url) state.appUrl = info.app_url;
+    setChip("en ligne", "on");
+    return true;
+  } catch (_) {
+    state.reachable = false;
+    state.online = false;
+    setChip("hors ligne", "off");
+    return false;
   }
 }
 
-function scanHelpText(error) {
-  if (!error) return "";
-  if (error.code === "denied") return "La caméra est bloquée pour ce site. Ce n'est pas grave : la photo du code marche toujours.";
-  if (error.code === "nocamera") return "Aucune caméra utilisable sur ce téléphone.";
-  if (error.code === "busy") return "La caméra est occupée par une autre application. Fermez-la, puis réessayez.";
-  return error.message || "Caméra indisponible.";
+/** Verifie le PC AVANT d'ouvrir l'appareil photo : pas de scan dans le vide. */
+async function scanWithDesktop(kind, onValue) {
+  if (await desktopReady(true)) {
+    openScanner(kind, onValue);
+    return;
+  }
+  showProblem("Le PC ne répond pas", [
+    "Le scan est inutile : sans le PC, le produit ne peut pas être enregistré et le prix ne peut pas être lu.",
+    "Vérifiez que l'application AMER STORE est ouverte sur le PC (même réduite dans la barre des tâches) et que le téléphone a du réseau.",
+  ], [
+    { label: "Réessayer", run: () => scanWithDesktop(kind, onValue) },
+    { label: "Fermer", kind: "ghost" },
+  ], "info");
+}
+
+function openScanner(kind, onValue) {
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  scanKind = kind;
+  scanHandler = onValue || null;
+  scannerOpen = true;
+  overlay.classList.remove("hidden");
+  // Aucune camera en direct : uniquement l'appareil photo du telephone, qui ne
+  // demande aucune autorisation au navigateur (donc rien ne peut etre bloque).
+  overlay.innerHTML = `
+    <div class="scan-help">
+      <div class="scan-help-ico">📷</div>
+      <h2>${kind === "qr" ? "Scanner le QR du PC" : "Scanner un code"}</h2>
+      <p class="small">Le bouton ouvre l'appareil photo du téléphone. Aucune autorisation n'est demandée : il n'y a rien qui puisse être bloqué.</p>
+      <button class="btn primary big block" id="scan-photo">📷 Prendre la photo du code</button>
+      <p class="tiny muted center" id="scan-note">Posez le code à plat, à 20 cm, bien éclairé.</p>
+      ${kind === "qr" ? "" : `
+      <div class="sep"></div>
+      <div class="field" style="margin-bottom:10px">
+        <label for="scan-manual">Ou tapez le code à la main</label>
+        <input id="scan-manual" inputmode="numeric" autocomplete="off" placeholder="Code-barres">
+      </div>
+      <button class="btn block" id="scan-manual-ok">Valider ce code</button>`}
+      <button class="btn ghost block" id="scan-close">Fermer</button>
+      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
+    </div>`;
+  bindScanControls();
 }
 
 function bindScanControls() {
   const close = $("#scan-close");
   if (close) close.addEventListener("click", closeScanner);
+
   const photo = $("#scan-photo");
   const input = $("#scan-input");
   if (photo && input) {
     photo.addEventListener("click", () => input.click());
     input.addEventListener("change", () => onScanPhoto(input));
   }
+
+  const manual = $("#scan-manual");
+  const manualOk = $("#scan-manual-ok");
+  if (manual && manualOk) {
+    manualOk.addEventListener("click", () => {
+      const value = manual.value.trim();
+      if (!value) { manual.focus(); return; }
+      finishScan(value);
+    });
+    manual.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); manualOk.click(); }
+    });
+  }
 }
 
-/** Ecran de secours : on explique calmement et on propose la photo, qui marche toujours. */
-function showScanHelp(reason) {
-  scan.stop();
-  const overlay = $("#overlay");
-  if (!overlay) return;
-  overlay.innerHTML = `
-    <div class="scan-help">
-      <div class="scan-help-ico">📷</div>
-      <h2>Prenez le code en photo</h2>
-      <p class="small">${esc(reason || "")}</p>
-      <p class="small muted">Le bouton ci-dessous ouvre l'appareil photo du téléphone : aucune autorisation n'est demandée. C'est exactement comme « Prendre la photo », donc ça marche aussi.</p>
-      <button class="btn primary big block" id="scan-photo">Prendre la photo du code</button>
-      <button class="btn ghost block" id="scan-close">Fermer</button>
-      <p class="tiny muted center" id="scan-note"></p>
-      <input type="file" id="scan-input" accept="image/*" capture="environment" class="hidden">
-    </div>`;
-  bindScanControls();
+/** QR du PC : on associe directement, sans rien taper. */
+function applyPairQr(value) {
+  const parsed = parsePairPayload(value);
+  if (!parsed) { toast("QR non reconnu. Scannez le QR affiché sur le PC.", "err"); return; }
+  state.pairing = parsed;
+  if (state.route === "pair") {
+    const baseInput = $("#p-base");
+    const codeInput = $("#p-code");
+    if (baseInput) baseInput.value = parsed.base;
+    if (codeInput) codeInput.value = parsed.code;
+  }
+  toast("QR lu, association…", "ok");
+  pairNow();
+}
+
+/** Code-barres saisi par photo ou a la main. */
+function applyBarcode(value) {
+  const field = $("#f-barcode");
+  if (field) field.value = value;
+  checkBarcode(value);
 }
 
 async function onScanPhoto(input) {
   const file = input.files && input.files[0];
   if (!file) return;
-  const note = $("#scan-note") || $("#scan-msg");
+  const note = $("#scan-note");
+  const button = $("#scan-photo");
+  if (button) button.disabled = true;
   if (note) note.textContent = "Lecture de la photo…";
   try {
     const value = await scan.detectImage(file, scanKind);
     if (!value) {
-      if (note) note.textContent = "Aucun code lisible sur cette photo. Rapprochez-vous du code et recommencez.";
+      if (note) note.textContent = "Aucun code lisible sur cette photo. Rapprochez-vous, évitez le flou, puis réessayez.";
       input.value = "";
+      if (button) button.disabled = false;
       return;
     }
-    closeScanner();
-    onScanned(scanKind, value);
+    finishScan(value);
   } catch (error) {
-    if (note) note.textContent = (error.message || "Lecture impossible.") + " Saisissez le code à la main.";
+    if (note) {
+      note.textContent = (error.message || "Lecture impossible.")
+        + (scanKind === "qr" ? "" : " Tapez le code à la main ci-dessous.");
+    }
+    // Le champ de saisie reste utilise : on ne bloque jamais l'utilisateur.
     input.value = "";
+    if (button) button.disabled = false;
   }
 }
 
 function closeScanner() {
-  scan.stop();
   scannerOpen = false;
   const overlay = $("#overlay");
   if (overlay) {
@@ -739,28 +914,12 @@ function closeScanner() {
   }
 }
 
-function onScanned(kind, value) {
+/** Un code a ete lu (photo) ou tape : on ferme l'ecran et on rend la valeur. */
+function finishScan(value) {
+  const handler = scanHandler;
+  scanHandler = null;
   closeScanner();
-  if (kind === "qr") {
-    const parsed = parsePairPayload(value);
-    if (!parsed) { toast("QR non reconnu.", "err"); return; }
-    state.pairing = parsed;
-    if (api.isPaired() && api.base() !== parsed.base) {
-      // Nouveau PC : on remplace l'association existante.
-    }
-    if (state.route === "pair") {
-      const baseInput = $("#p-base");
-      const codeInput = $("#p-code");
-      if (baseInput) baseInput.value = parsed.base;
-      if (codeInput) codeInput.value = parsed.code;
-    }
-    toast("QR lu, association…", "ok");
-    pairNow();
-    return;
-  }
-  const field = $("#f-barcode");
-  if (field) field.value = value;
-  checkBarcode(value);
+  if (handler) handler(value);
 }
 
 async function checkBarcode(code) {

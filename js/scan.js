@@ -1,16 +1,16 @@
 /* =============================================================================
-   AMER STORE mobile - lecture camera (codes-barres et QR)
+   AMER STORE mobile - lecture des codes sur une photo
    -----------------------------------------------------------------------------
-   Deux chemins, pour que ca marche TOUJOURS :
-   1. camera en direct (getUserMedia) quand le navigateur l'autorise ;
-   2. photo du code prise avec l'appareil photo du telephone, puis lecture de
-      la photo. Ce chemin passe par l'application photo du systeme : il ne
-      demande aucune autorisation au navigateur, donc il fonctionne meme
-      quand la camera "en direct" est bloquee.
+   Un seul chemin, volontairement : la photo prise avec l'appareil photo du
+   telephone (champ <input capture="environment">). Il n'y a AUCUNE autorisation
+   a demander au navigateur, donc plus jamais de message du genre
+   "Ce site ne peut pas demander votre autorisation" : c'est l'application photo
+   du telephone qui prend la photo, comme pour n'importe quelle image.
 
-   On utilise l'API native BarcodeDetector (Chrome Android) : aucune
-   bibliotheque a telecharger. Si elle manque (iPhone, Firefox), l'appelant
-   affiche la saisie manuelle : le reste de l'application continue de marcher.
+   La lecture du code se fait ensuite sur la photo, avec l'API native
+   BarcodeDetector (Chrome Android). Si elle manque (iPhone, Firefox), on le dit
+   clairement et l'utilisateur tape le code a la main : le reste de
+   l'application continue de fonctionner.
    ============================================================================= */
 
 const BARCODE_FORMATS = [
@@ -18,41 +18,8 @@ const BARCODE_FORMATS = [
   "code_128", "code_39", "code_93", "itf", "codabar",
 ];
 
-let current = null;
-
-export function supported() {
-  return Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-}
-
 export function hasNativeDetector() {
   return "BarcodeDetector" in window;
-}
-
-/** Etat de l'autorisation camera : "granted", "denied", "prompt" ou "unknown". */
-export async function permission() {
-  try {
-    if (!navigator.permissions || !navigator.permissions.query) return "unknown";
-    const status = await navigator.permissions.query({ name: "camera" });
-    return status.state || "unknown";
-  } catch (_) {
-    return "unknown";
-  }
-}
-
-function cameraError(error) {
-  const name = (error && error.name) || "";
-  const code =
-    name === "NotAllowedError" || name === "SecurityError" ? "denied"
-      : name === "NotFoundError" || name === "OverconstrainedError" ? "nocamera"
-        : name === "NotReadableError" ? "busy"
-          : "unknown";
-  const message = {
-    denied: "La camera est bloquee pour ce site.",
-    nocamera: "Aucune camera utilisable sur ce telephone.",
-    busy: "La camera est deja utilisee par une autre application.",
-    unknown: (error && error.message) || "Camera indisponible.",
-  }[code];
-  return Object.assign(new Error(message), { code, cause: error });
 }
 
 async function makeDetector(formats) {
@@ -78,70 +45,14 @@ function loadImage(file) {
 }
 
 /**
- * Demarre la camera et appelle onCode(valeur) au premier code reconnu.
- * Renvoie false si aucun lecteur n'est disponible sur ce telephone.
- * Leve une erreur avec un `code` explicite si la camera est refusee.
- */
-export async function start(video, kind, onCode) {
-  stop();
-  if (!supported()) {
-    throw Object.assign(new Error("Ce navigateur ne donne pas acces a la camera."), { code: "unsupported" });
-  }
-  // Autorisation deja refusee : inutile d'insister, on propose la photo.
-  if ((await permission()) === "denied") {
-    throw Object.assign(new Error("La camera est bloquee pour ce site."), { code: "denied" });
-  }
-
-  const formats = kind === "qr" ? ["qr_code"] : BARCODE_FORMATS;
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    });
-  } catch (error) {
-    throw cameraError(error);
-  }
-
-  video.srcObject = stream;
-  video.setAttribute("playsinline", "");
-  video.muted = true;
-  await video.play().catch(() => undefined);
-
-  const detector = await makeDetector(formats);
-  const token = { stream, alive: true };
-  current = token;
-  if (!detector) {
-    stop();
-    return false;
-  }
-
-  const loop = async () => {
-    while (token.alive) {
-      try {
-        const found = await detector.detect(video);
-        const value = found && found.length ? String(found[0].rawValue || "").trim() : "";
-        if (value) {
-          stop();
-          onCode(value);
-          return;
-        }
-      } catch (_) { /* image suivante */ }
-      await new Promise((resolve) => setTimeout(resolve, 140));
-    }
-  };
-  loop();
-  return true;
-}
-
-/**
- * Lit un code sur une photo prise avec l'appareil photo du telephone.
- * Renvoie la valeur trouvee, ou "" si la photo ne contient pas de code lisible.
+ * Lit un code sur une photo (barcode ou QR) et renvoie sa valeur.
+ * Renvoie "" si la photo ne contient pas de code lisible.
+ * Leve une erreur avec un `code` explicite si la lecture est impossible.
  */
 export async function detectImage(file, kind) {
   if (!hasNativeDetector()) {
     throw Object.assign(
-      new Error("Ce telephone ne sait pas lire les codes sur une photo."),
+      new Error("Ce téléphone ne sait pas lire les codes sur une photo."),
       { code: "nodetector" }
     );
   }
@@ -149,7 +60,7 @@ export async function detectImage(file, kind) {
   const detector = await makeDetector(formats);
   if (!detector) {
     throw Object.assign(
-      new Error("Lecture des codes indisponible sur ce telephone."),
+      new Error("Lecture des codes indisponible sur ce téléphone."),
       { code: "nodetector" }
     );
   }
@@ -170,11 +81,4 @@ export async function detectImage(file, kind) {
     } catch (_) { /* essai suivant */ }
   }
   return "";
-}
-
-export function stop() {
-  if (!current) return;
-  current.alive = false;
-  try { current.stream.getTracks().forEach((track) => track.stop()); } catch (_) { /* deja arrete */ }
-  current = null;
 }
