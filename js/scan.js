@@ -217,6 +217,61 @@ export function stopCamera() {
   stopStream(current);
 }
 
+/** Camera utilisable pour prendre la photo d'un produit (sans lecteur de codes). */
+export function canTakePhoto() {
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
+/**
+ * Photo prise DANS la page, sans passer par l'application photo du telephone.
+ * C'est immediat : aucun changement d'application, aucun aller-retour.
+ * Renvoie un Blob JPEG.
+ */
+export async function capturePhoto(media, video, max = 1280, quality = 0.85) {
+  // 1. ImageCapture : le telephone fournit un JPEG deja dans le bon sens.
+  try {
+    const track = media && media.getVideoTracks ? media.getVideoTracks()[0] : null;
+    if (track && "ImageCapture" in window) {
+      const blob = await new window.ImageCapture(track).takePhoto();
+      if (blob && blob.size) return blob;
+    }
+  } catch (_) { /* certains telephones refusent : on passe au canvas */ }
+
+  // 2. Canvas : on reprend exactement l'image affichee dans la video.
+  const width = video && video.videoWidth;
+  const height = video && video.videoHeight;
+  if (!width || !height) {
+    throw Object.assign(new Error("La caméra n'est pas encore prête."), { code: "notready" });
+  }
+
+  // Chrome Android livre souvent un flux paysage qu'il redresse a l'affichage :
+  // on redresse pareil, sinon le produit ressort couche.
+  const angle = Math.abs(Number(
+    (window.screen && window.screen.orientation && window.screen.orientation.angle)
+      || window.orientation || 0
+  )) % 180;
+  const rotate = width >= height && angle === 0;
+
+  const scale = Math.min(1, max / Math.max(width, height));
+  const drawWidth = Math.round(width * scale);
+  const drawHeight = Math.round(height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = rotate ? drawHeight : drawWidth;
+  canvas.height = rotate ? drawWidth : drawHeight;
+  const context = canvas.getContext("2d");
+  context.translate(canvas.width / 2, canvas.height / 2);
+  if (rotate) context.rotate(Math.PI / 2);
+  context.drawImage(video, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+
+  return await new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("Photo illisible."))),
+      "image/jpeg",
+      quality
+    );
+  });
+}
+
 /**
  * Lecture en continu sur l'element <video>. Renvoie une fonction d'arret.
  * Appelle onValue(texte) des qu'un code est lisible, puis s'arrete seul.

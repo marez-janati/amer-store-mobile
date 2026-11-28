@@ -1163,6 +1163,95 @@ function photoArea() {
     ${input}`;
 }
 
+/* ------------------------------------------------- camera du produit ----- */
+/* La photo se prend DANS la page : apercu direct + un bouton. Aucun passage
+   par l'application photo du telephone, donc aucun aller-retour lent. */
+let productMedia = null;
+
+function productCameraMarkup() {
+  return `
+    <div class="camera-shot">
+      <video id="shot-video" playsinline muted autoplay></video>
+      <div class="scan-top"><button class="btn sm ghost" id="shot-close">Fermer</button></div>
+      <p class="shot-hint" id="shot-hint">Ouverture de la caméra…</p>
+      <div class="shot-bar">
+        <button class="btn primary big block" id="shot-take">📷 Prendre la photo</button>
+      </div>
+    </div>`;
+}
+
+function openProductCamera() {
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  // getUserMedia part d'ici, donc dans le geste de l'utilisateur : la demande
+  // de permission peut s'afficher, et une camera deja ouverte est reutilisee.
+  const media = scan.openCamera("photo");
+  productMedia = null;
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = productCameraMarkup();
+  bindProductCamera(media);
+}
+
+function closeProductCamera() {
+  productMedia = null;
+  const overlay = $("#overlay");
+  if (overlay) { overlay.classList.add("hidden"); overlay.innerHTML = ""; }
+  scan.stopCamera();
+}
+
+function bindProductCamera(media) {
+  const video = $("#shot-video");
+  const hint = $("#shot-hint");
+  const take = $("#shot-take");
+  const close = $("#shot-close");
+  if (close) close.addEventListener("click", closeProductCamera);
+
+  media.then((stream) => {
+    if (!$("#shot-video")) { scan.stopCamera(); return; }
+    productMedia = stream;
+    video.srcObject = stream;
+    const playing = video.play();
+    if (playing && typeof playing.catch === "function") playing.catch(() => undefined);
+    if (hint) hint.textContent = "Cadrez le produit, puis appuyez sur le bouton.";
+  }).catch((error) => {
+    if (error && error.code === "cancelled") return;
+    closeProductCamera();
+    const lines = [(error && error.message) || "La caméra n'a pas pu s'ouvrir."];
+    if (error && error.hint) lines.push(error.hint);
+    if (error && error.steps) lines.push(...error.steps);
+    showProblem("Caméra indisponible", lines, [
+      { label: "Réessayer", run: () => openProductCamera() },
+      {
+        label: "Utiliser l'appareil photo du téléphone",
+        kind: "ghost",
+        run: () => { const input = $("#photo-input"); if (input) input.click(); },
+      },
+    ]);
+  });
+
+  if (!take) return;
+  take.addEventListener("click", async () => {
+    if (!video || !productMedia) {
+      if (hint) hint.textContent = "La caméra se prépare, une seconde…";
+      return;
+    }
+    take.disabled = true;
+    take.textContent = "Photo…";
+    try {
+      const shot = await scan.capturePhoto(productMedia, video);
+      state.photo = await resizePhoto(shot);
+      if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+      state.photoUrl = URL.createObjectURL(state.photo);
+      closeProductCamera();
+      paintPhotoArea();
+    } catch (error) {
+      take.disabled = false;
+      take.textContent = "📷 Prendre la photo";
+      if (hint) hint.textContent = (error && error.message) || "La photo n'a pas pu être prise.";
+    }
+  });
+}
+
 function paintPhotoArea() {
   const area = $("#photo-area");
   if (!area) return;
@@ -1174,7 +1263,12 @@ function bindPhotoControls() {
   const button = $("#btn-photo");
   const input = $("#photo-input");
   if (button && input) {
-    button.addEventListener("click", () => input.click());
+    // Camera dans la page : instantanee. L'application photo du telephone
+    // (lente : elle change d'ecran) ne sert qu'en secours.
+    button.addEventListener("click", () => {
+      if (scan.canTakePhoto() && $("#overlay")) openProductCamera();
+      else input.click();
+    });
     input.addEventListener("change", async () => {
       const file = input.files && input.files[0];
       if (!file) return;
