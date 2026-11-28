@@ -878,18 +878,30 @@ function photoScanMarkup(kind) {
     </div>`;
 }
 
-/** Ecran d'erreur camera : on explique, et on propose toujours une issue. */
+/**
+ * Ecran d'erreur camera : on explique la cause exacte et on propose toujours
+ * une issue. Quand Android bloque la demande d'autorisation (bulle, surcouche,
+ * ou refus memorise), "Reessayer" ne sert a rien tout seul : les etapes sont
+ * affichees, et la photo passe devant car elle ne demande aucune autorisation.
+ */
 function cameraScanMarkup(kind, error) {
   const message = (error && error.message) || "La caméra n'a pas pu s'ouvrir.";
   const hint = (error && error.hint) || "Prenez le code en photo : cette lecture fonctionne toujours.";
+  const steps = (error && error.steps) || [];
+  const stuck = !!(error && (error.code === "overlay" || error.code === "blocked"));
+  const stepsMarkup = steps.length
+    ? `<ol class="scan-steps">${steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol>`
+    : "";
+  const retryButton = `<button class="btn${stuck ? "" : " primary big"} block" id="scan-retry">Réessayer la caméra</button>`;
+  const photoButton = `<button class="btn primary big block" id="scan-photo">📷 Prendre le code en photo</button>`;
   return `
     <div class="scan-help">
       <div class="scan-help-ico">📷</div>
-      <h2>Caméra indisponible</h2>
+      <h2>${stuck ? "Caméra bloquée par le téléphone" : "Caméra indisponible"}</h2>
       <p class="small">${esc(message)}</p>
       <p class="small muted">${esc(hint)}</p>
-      <button class="btn primary big block" id="scan-retry">Réessayer</button>
-      <button class="btn block" id="scan-photo">📷 Prendre une photo du code</button>
+      ${stepsMarkup}
+      ${stuck ? photoButton + retryButton : retryButton + photoButton}
       ${manualScanMarkup(kind)}
       <button class="btn ghost block" id="scan-close">Fermer</button>
       ${scanInputMarkup}
@@ -966,6 +978,8 @@ function bindScanner() {
     if (!scan.canScanLive()) { openScanner(scanKind, scanHandler, null); return; }
     // Nouvelle demande depuis un vrai appui : Chrome accepte de l'afficher.
     const camera = scan.openCamera(scanKind);
+    retry.disabled = true;
+    retry.textContent = "Nouvelle tentative…";
     overlay.innerHTML = liveScanMarkup(scanKind);
     bindScanner();
     attachCamera(camera);

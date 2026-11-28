@@ -338,6 +338,21 @@ input[inputmode="decimal"], input[inputmode="numeric"] { font-variant-numeric: t
   background: var(--card);
   border: 1px solid var(--line);
 }
+/* Etapes exactes a suivre quand Android bloque la demande de permission. */
+.scan-steps {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.35;
+  color: #fde68a;
+  background: #2a1c05;
+  border: 1px solid #78350f;
+  border-radius: 13px;
+  padding: 12px 14px 12px 32px;
+}
+.scan-steps li { line-height: 1.35; }
 
 /* -------------------------------------------------------- photo du produit -- */
 /* Aucun apercu vide : la photo n'apparait qu'une fois prise. */

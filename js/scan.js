@@ -14,10 +14,17 @@
 
    POINT CRITIQUE (erreur "Ce site ne peut pas demander votre autorisation,
    fermez les bulles ou surcouches des autres applications") :
-   openCamera() doit etre appele PENDANT le geste de l'utilisateur, avant tout
-   await. Si la demande part apres une attente (reseau, animation...), Chrome
-   refuse d'afficher la demande. Les erreurs de camera sont traduites en
-   messages clairs pour l'utilisateur.
+   1. openCamera() doit etre appele PENDANT le geste de l'utilisateur, avant
+      tout await. Si la demande part apres une attente (reseau, animation...),
+      Chrome refuse d'afficher la demande.
+   2. Cette erreur vient aussi d'ANDROID lui-meme : quand une bulle (Messenger,
+      WhatsApp, traducteur, enregistreur d'ecran...) ou une surcouche
+      ("Affichage par-dessus d'autres applications", filtre d'ecran, Quick Ball)
+      est active, le systeme interdit d'afficher la demande de permission.
+      Aucun code ne peut lever ce blocage : on explique donc les etapes exactes
+      a l'utilisateur, et le secours photo reste disponible (l'application
+      photo du telephone n'a besoin d'aucune autorisation navigateur).
+   Les erreurs de camera sont traduites en messages clairs pour l'utilisateur.
    ============================================================================= */
 
 const BARCODE_FORMATS = [
@@ -66,13 +73,61 @@ async function getDetector(kind) {
   return detector;
 }
 
+/**
+ * Ce que le navigateur pense de l'autorisation camera : "granted", "prompt",
+ * "denied" (refus memorise : il faut passer par les reglages du site) ou
+ * "unknown" (navigateur qui ne sait pas repondre).
+ */
+async function permissionState() {
+  try {
+    if (!navigator.permissions || !navigator.permissions.query) return "unknown";
+    const status = await navigator.permissions.query({ name: "camera" });
+    return status.state || "unknown";
+  } catch (_) {
+    return "unknown";
+  }
+}
+
+const STEPS_OVERLAY = [
+  "Fermez les bulles et widgets flottants : Messenger, WhatsApp, traducteur, enregistreur d'écran, lampe rapide…",
+  "Paramètres › Applications › Accès spéciaux › Affichage par-dessus d'autres applications : coupez-le pour ces applications.",
+  "Revenez ici et appuyez sur « Réessayer » : Chrome affichera la demande.",
+];
+
+const STEPS_BLOCKED = [
+  "Touchez l'icône 🔒 (ou ⓘ) à gauche de l'adresse du site.",
+  "Ouvrez « Autorisations » puis « Caméra », et choisissez « Autoriser ».",
+  "Si la caméra n'apparaît pas : « Réinitialiser les autorisations », puis rechargez la page.",
+];
+
+/**
+ * NotAllowedError cache deux causes tres differentes :
+ * - refus memorise par le navigateur : il faut autoriser la camera pour le site ;
+ * - sinon, Android a bloque l'affichage de la demande (bulle ou surcouche).
+ */
+async function notAllowedError() {
+  if ((await permissionState()) === "denied") {
+    return Object.assign(new Error("La caméra est bloquée pour ce site."), {
+      code: "blocked",
+      hint: "Le navigateur garde en mémoire un refus pour cette adresse : il ne redemandera rien tant que vous ne l'autorisez pas.",
+      steps: STEPS_BLOCKED,
+    });
+  }
+  return Object.assign(new Error("Chrome n'a pas pu afficher la demande d'autorisation."), {
+    code: "overlay",
+    hint: "Une bulle ou une surcouche d'une autre application empêche Android d'afficher la demande. « Réessayer » ne peut pas marcher tant qu'elle est active.",
+    steps: STEPS_OVERLAY,
+  });
+}
+
 /** Traduit une erreur getUserMedia en message utile sur le terrain. */
 function cameraError(error) {
   const name = (error && error.name) || "";
   if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
     return Object.assign(new Error("Le navigateur n'a pas autorisé la caméra."), {
-      code: "denied",
-      hint: "Fermez les bulles et les surcouches des autres applications, puis appuyez sur « Réessayer ». Si la demande n'apparaît jamais : touchez l'icône 🔒 près de l'adresse, Autorisations, Caméra, Autoriser, puis rechargez la page.",
+      code: "overlay",
+      hint: "Android a empêché l'affichage de la demande de permission.",
+      steps: STEPS_OVERLAY,
     });
   }
   if (name === "NotFoundError" || name === "DevicesNotFoundError" || name === "OverconstrainedError") {
@@ -139,10 +194,14 @@ export function openCamera(kind = "barcode") {
         });
       });
       return media;
-    }).catch((error) => {
+    }).catch(async (error) => {
       pending = null;
       if (streamKind === wanted) streamKind = "";
       if (error && error.code === "cancelled") throw error;
+      const name = (error && error.name) || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+        throw await notAllowedError();
+      }
       throw cameraError(error);
     }),
   };
