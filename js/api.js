@@ -161,6 +161,19 @@ export async function lookup(barcode) {
   return request("/m/api/lookup?barcode=" + encodeURIComponent(barcode));
 }
 
+/**
+ * Le telephone sert de lecteur code-barres : le code part dans le panier du PC
+ * (meme chemin que le lecteur du magasin).
+ */
+export async function scanToCart(code) {
+  return request("/m/api/scan", {
+    method: "POST",
+    body: JSON.stringify({ code: String(code || "").trim() }),
+    headers: { "Content-Type": "application/json" },
+    timeout: 20000,
+  });
+}
+
 export async function createProduct(draft, photo, idempotencyKey) {
   const form = new FormData();
   form.append("data", JSON.stringify(draft));

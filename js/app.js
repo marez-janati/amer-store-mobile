@@ -26,6 +26,9 @@ const state = {
   reachable: null,
   priceResult: null,
   appUrl: "",
+  // Ecran « Scanner un article » : dernier article envoye au panier du PC.
+  scanCard: null,
+  scanCount: 0,
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -205,8 +208,8 @@ function nav() {
     </button>`;
   return `<nav class="nav">
     ${item("home", "⌂", "Accueil", 0)}
-    ${item("price", "🔎", "Prix", 0)}
-    ${item("drafts", "⇪", "À envoyer", pending)}
+    ${item("scan", "📷", "Scanner", 0)}
+    ${item("drafts", "⇪", "Envoyer", pending)}
     ${item("settings", "⚙", "Réglages", 0)}
   </nav>`;
 }
@@ -253,12 +256,25 @@ function viewHome() {
   ${problemsHome()}
 
   <div class="hero">
-    <button class="btn primary big block" data-go="new">＋ Ajouter un produit</button>
-    <button class="btn big block feature-price" data-go="price">🔎 Vérifier un prix</button>
-    <div class="btn-row">
-      <button class="btn grow" data-go="drafts">À envoyer : ${state.drafts.length}</button>
-      <button class="btn grow" id="btn-refresh">Actualiser</button>
-    </div>
+    <button class="big-tile scan" data-go="scan">
+      <span class="tile-ico">📷</span>
+      <span class="tile-text">
+        <span class="tile-title">Scanner un article</span>
+        <span class="tile-sub">L'article va dans le panier du PC</span>
+      </span>
+    </button>
+    <button class="big-tile add" data-go="new">
+      <span class="tile-ico">＋</span>
+      <span class="tile-text">
+        <span class="tile-title">Ajouter un produit</span>
+        <span class="tile-sub">Nom, prix et photo</span>
+      </span>
+    </button>
+  </div>
+
+  <div class="btn-row" style="margin-top:10px">
+    <button class="btn grow" data-go="price">🔎 Vérifier un prix</button>
+    <button class="btn grow" id="btn-refresh">Actualiser</button>
   </div>
 
   <div class="card">
@@ -282,6 +298,96 @@ function offlineCard() {
     <p class="small" style="margin:6px 0 10px">Vérifiez que l'application AMER STORE est ouverte sur le PC (même réduite dans la barre des tâches) et que le téléphone a du réseau. Les produits déjà enregistrés sur le téléphone sont gardés.</p>
     <button class="btn sm block" id="btn-retry">Réessayer</button>
   </div>`;
+}
+
+
+/* ------------------------------------------------ scanner vers le panier -- */
+/* Le telephone remplace le lecteur du magasin : chaque code envoye arrive
+   dans la file de l'agent, exactement comme un scan du lecteur USB. */
+function viewScan() {
+  const card = state.scanCard;
+  const count = state.scanCount;
+  return `
+  ${header()}
+  <h1>Scanner un article</h1>
+  <p class="muted small">Chaque code scanné ajoute l'article au panier du PC.</p>
+
+  ${card && card.ok ? `
+  <div class="card ok-card">
+    <div class="ok-ico">✅</div>
+    <div class="ok-title">${esc(card.product.name || "")}</div>
+    <div class="ok-price">${money(card.product.price)}</div>
+    <p class="small" style="margin:6px 0 0">Ajouté au panier du PC${count > 1 ? ` — ${count} articles scannés` : ""}.</p>
+  </div>` : ""}
+
+  ${card && card.missing ? `
+  <div class="card warn-card">
+    <b>Ce code n'est pas encore dans le magasin</b>
+    <p class="small" style="margin:6px 0 10px">Code ${esc(card.code)} : créez la fiche, elle partira sur le PC.</p>
+    <button class="btn block" id="btn-scan-add">＋ Ajouter ce produit</button>
+  </div>` : ""}
+
+  ${card && card.inactive ? `
+  <div class="card warn-card">
+    <b>Article désactivé sur le PC</b>
+    <p class="small" style="margin:6px 0 10px">${esc((card.product && card.product.name) || "Cet article")} : réactivez-le dans Produits sur le PC pour le vendre.</p>
+  </div>` : ""}
+
+  <div class="card">
+    <button class="btn primary big block" id="btn-scan-cart">📷 Scanner un article</button>
+    <div class="field" style="margin-top:14px">
+      <label for="f-scan-code">Ou tapez le code</label>
+      <input id="f-scan-code" inputmode="numeric" autocomplete="off" placeholder="Code-barres">
+    </div>
+    <button class="btn block" id="btn-scan-code">Ajouter au panier</button>
+  </div>
+
+  <div class="card flat">
+    <h2>Vérifier un prix</h2>
+    <p class="small muted">Le même scan, mais sans rien ajouter au panier.</p>
+    <button class="btn block" data-go="price">🔎 Vérifier un prix</button>
+  </div>`;
+}
+
+async function handleCartCode(code) {
+  const clean = String(code || "").trim();
+  if (!clean) { toast("Tapez ou scannez un code.", "warn"); return; }
+  setBusy(true, "ajout au panier…");
+  try {
+    const result = await api.scanToCart(clean);
+    state.online = true;
+    state.scanCount += 1;
+    state.scanCard = { ok: true, product: (result && result.product) || {} };
+    render();
+    toast("Ajouté au panier", "ok");
+    if (navigator.vibrate) { try { navigator.vibrate(60); } catch (_) { /* ignore */ } }
+  } catch (error) {
+    if (error.status === 404) {
+      state.scanCard = { missing: true, code: clean };
+      render();
+      return;
+    }
+    if (error.status === 409) {
+      state.scanCard = { inactive: true, product: (error.payload && error.payload.product) || {} };
+      render();
+      return;
+    }
+    if (error.status === 0) {
+      state.online = false;
+      setChip("hors ligne", "off");
+      showProblem("Le PC ne répond pas", [
+        "Le scan n'a pas été envoyé : sans le PC, aucun article ne peut entrer dans le panier.",
+        "Vérifiez que l'application AMER STORE est ouverte sur le PC, puis réessayez.",
+      ], [
+        { label: "Réessayer", run: () => handleCartCode(clean) },
+        { label: "Fermer", kind: "ghost" },
+      ], "info");
+      return;
+    }
+    toast(error.message || "Ajout impossible", "err");
+  } finally {
+    setBusy(false);
+  }
 }
 
 /* ------------------------------------------------------- verifier un prix -- */
@@ -530,8 +636,9 @@ function render() {
   if (state.route === "pair") { app.innerHTML = viewPair(); bindPair(); return; }
   if (state.route === "new") { app.innerHTML = viewNew(); bindNew(); return; }
   const body = state.route === "price" ? viewPrice()
-    : state.route === "drafts" ? viewDrafts()
-      : state.route === "settings" ? viewSettings() : viewHome();
+    : state.route === "scan" ? viewScan()
+      : state.route === "drafts" ? viewDrafts()
+        : state.route === "settings" ? viewSettings() : viewHome();
   app.innerHTML = body + nav();
   bindShell();
   if (state.route === "home" || state.route === "price") renderProducts("");
@@ -578,6 +685,23 @@ function bindShell() {
 
   const priceScan = $("#btn-price-scan");
   if (priceScan) priceScan.addEventListener("click", () => scanWithDesktop("barcode", (value) => lookupPrice(value)));
+
+  /* --- scanner vers le panier du PC ------------------------------------- */
+  const scanCart = $("#btn-scan-cart");
+  if (scanCart) scanCart.addEventListener("click", () => scanWithDesktop("barcode", (value) => handleCartCode(value)));
+
+  const scanCode = $("#btn-scan-code");
+  const scanCodeInput = $("#f-scan-code");
+  if (scanCode) scanCode.addEventListener("click", () => handleCartCode(scanCodeInput ? scanCodeInput.value : ""));
+  if (scanCodeInput) scanCodeInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); handleCartCode(scanCodeInput.value); }
+  });
+
+  const scanAdd = $("#btn-scan-add");
+  if (scanAdd) scanAdd.addEventListener("click", () => {
+    const code = state.scanCard && state.scanCard.code ? state.scanCard.code : "";
+    openNew(code);
+  });
 
   const priceCode = $("#btn-price-code");
   if (priceCode) priceCode.addEventListener("click", () => {

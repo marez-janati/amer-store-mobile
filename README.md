@@ -7,12 +7,18 @@ aucun stockage en ligne, aucune base de données distante.
 ## Ce que fait l'application
 
 - **Associer** le téléphone en scannant le QR code affiché sur le PC.
+- **Scanner un article** : le téléphone sert de lecteur code-barres de secours.
+  Chaque code scanné part **dans le panier du PC**, comme avec le lecteur USB du
+  magasin (`POST /m/api/scan`). Grand bouton vert, confirmation plein écran avec
+  le nom et le prix, puis scan suivant.
 - **Nouveau produit** : scan du code-barres, photo, désignation, prix, achat,
   quantité, seuil, catégorie, unité, note → « Enregistrer ».
 - **File d'envoi** : si le PC est éteint ou le réseau coupé, le produit reste
   sur le téléphone et part automatiquement dès que le PC répond. Jamais de
   doublon (chaque envoi porte une clé d'idempotence).
-- **Recherche** dans le catalogue reçu du PC (fonctionne hors ligne).
+- **Vérifier un prix** : le même scan, sans rien ajouter au panier.
+- Gros boutons et grosses icônes : l'accueil ne propose que les deux actions
+  utiles (une main, sans menu à dérouler).
 - Installable sur l'écran d'accueil, ouvre en plein écran.
 
 ## Installation sur GitHub Pages

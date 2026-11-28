@@ -6,7 +6,7 @@
    cache les appels a l'API : les donnees metier vivent dans IndexedDB.
    ============================================================================= */
 
-const VERSION = "amer-mobile-v6";
+const VERSION = "amer-mobile-v7";
 const SHELL = [
   "./",
   "./index.html",

@@ -2,7 +2,7 @@
   "id": "./",
   "name": "AMER STORE",
   "short_name": "AMER",
-  "description": "Ajouter et mettre a jour les produits du magasin depuis le telephone.",
+  "description": "Scanner les articles dans le panier du PC et ajouter des produits depuis le telephone.",
   "lang": "fr",
   "dir": "ltr",
   "start_url": "./",
