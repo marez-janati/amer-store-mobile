@@ -1,0 +1,819 @@
+/* =============================================================================
+   AMER STORE mobile - interface
+   -----------------------------------------------------------------------------
+   Ecrans : association (QR du PC), accueil, nouveau produit, file d'envoi,
+   reglages. Aucune dependance : le fichier est charge directement par le
+   navigateur du telephone.
+   ============================================================================= */
+
+import * as db from "./db.js";
+import * as api from "./api.js";
+import * as sync from "./sync.js";
+import * as scan from "./scan.js";
+
+const state = {
+  route: "pair",
+  meta: null,
+  products: [],
+  drafts: [],
+  sentToday: 0,
+  online: null,
+  pairing: { base: "", code: "" },
+  photo: null,
+  photoUrl: "",
+  installEvent: null,
+  busy: false,
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+
+function esc(value) {
+  return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[char]));
+}
+
+function money(value) {
+  const decimals = state.meta && state.meta.decimals !== undefined ? Number(state.meta.decimals) : 3;
+  const currency = (state.meta && state.meta.currency) || "DT";
+  const number = Number(value || 0);
+  return number.toFixed(decimals) + " " + currency;
+}
+
+function toast(message, kind = "") {
+  const box = $("#toasts");
+  if (!box) return;
+  const element = document.createElement("div");
+  element.className = "toast " + kind;
+  element.textContent = message;
+  box.appendChild(element);
+  window.setTimeout(() => {
+    element.style.opacity = "0";
+    window.setTimeout(() => element.remove(), 260);
+  }, 3200);
+}
+
+/* ------------------------------------------------------------ association -- */
+async function deviceName() {
+  let name = await db.kvGet("device_name", "");
+  if (!name) {
+    name = "Telephone " + Math.random().toString(36).slice(2, 6).toUpperCase();
+    await db.kvSet("device_name", name);
+  }
+  return name;
+}
+
+function parsePairPayload(raw) {
+  try {
+    const url = new URL(raw, location.href);
+    const params = new URLSearchParams(String(url.hash || "").replace(/^#/, ""));
+    const base = params.get("h");
+    const code = params.get("c");
+    if (base && code) return { base: api.cleanBase(base), code: code.toUpperCase() };
+  } catch (_) { /* pas un lien d'association */ }
+  return null;
+}
+
+async function pairNow() {
+  const base = api.cleanBase(state.pairing.base || ($("#p-base") ? $("#p-base").value : ""));
+  const code = String(state.pairing.code || ($("#p-code") ? $("#p-code").value : "")).trim().toUpperCase();
+  if (!base) { toast("Adresse du PC manquante.", "warn"); return; }
+  if (!code) { toast("Code d'association manquant.", "warn"); return; }
+  setBusy(true, "Association…");
+  try {
+    const info = await api.pair(base, code, await deviceName());
+    history.replaceState(null, "", location.pathname + location.search);
+    toast("Associé à " + (info.shop || "AMER STORE"), "ok");
+    await pullBootstrap();
+    await refreshLocal();
+    state.route = "home";
+    state.online = true;
+    render();
+    sync.startAuto(progress, afterSync);
+    flushNow();
+  } catch (error) {
+    toast(error.message || "Association impossible.", "err");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function pullBootstrap() {
+  try {
+    const data = await api.bootstrap();
+    await db.kvSet("meta", {
+      shop: data.shop || {},
+      currency: data.currency || "DT",
+      decimals: data.decimals === undefined ? 3 : data.decimals,
+      categories: data.categories || [],
+      version: data.version || "",
+      device: data.device || null,
+      synced_at: Date.now(),
+    });
+    state.meta = await db.kvGet("meta", null);
+    await db.productsReplace(data.products || []);
+  } catch (error) {
+    if (error.status !== 401) toast("Catalogue non mis a jour : " + error.message, "warn");
+  }
+}
+
+/* ----------------------------------------------------------------- donnees -- */
+async function refreshLocal() {
+  state.products = await db.productsAll();
+  state.drafts = await db.outboxAll();
+  const today = new Date().toISOString().slice(0, 10);
+  const counter = await db.kvGet("sent", { date: "", n: 0 });
+  state.sentToday = counter.date === today ? counter.n : 0;
+}
+
+function setBusy(busy, note) {
+  state.busy = busy;
+  const chip = $("#net-text");
+  if (note && chip) chip.textContent = note;
+  if (busy) document.body.classList.add("busy");
+  else document.body.classList.remove("busy");
+}
+
+function setChip(text, kind) {
+  const chip = $("#net-chip");
+  const label = $("#net-text");
+  if (label) label.textContent = text;
+  if (chip) {
+    chip.classList.remove("on", "off");
+    if (kind) chip.classList.add(kind);
+  }
+}
+
+function progress(info) {
+  setChip("envoi " + info.index + "/" + info.total, null);
+}
+
+function afterSync(result) {
+  state.online = true;
+  if (result && result.blocked) setChip("hors ligne", "off");
+  else setChip("en ligne", "on");
+  if (result && result.sent && result.sent.length) {
+    const last = result.sent[result.sent.length - 1];
+    toast("« " + last.name + " » enregistré sur le PC", "ok");
+  }
+  refreshLocal().then(() => {
+    if (state.route === "home" || state.route === "drafts") render();
+  });
+}
+
+async function flushNow() {
+  if (!api.isPaired()) return;
+  try {
+    const result = await sync.flush(progress);
+    afterSync(result);
+  } catch (error) {
+    setChip("hors ligne", "off");
+  }
+}
+
+async function checkOnline() {
+  if (!api.isPaired()) return;
+  try {
+    await api.ping();
+    state.online = true;
+    setChip("en ligne", "on");
+  } catch (_) {
+    state.online = false;
+    setChip("hors ligne", "off");
+  }
+}
+
+/* ------------------------------------------------------------------ ecrans -- */
+function header() {
+  const shop = (state.meta && state.meta.shop && state.meta.shop.name) || "AMER STORE";
+  const device = (state.meta && state.meta.device && state.meta.device.name) || "telephone";
+  const chipClass = state.online === false ? "off" : state.online ? "on" : "";
+  const chipText = state.online === false ? "hors ligne" : state.online ? "en ligne" : "…";
+  return `
+  <div class="head">
+    <div class="brand-mark">AM</div>
+    <div class="grow">
+      <div class="brand-name">${esc(shop)}</div>
+      <div class="brand-sub">${esc(device)}</div>
+    </div>
+    <span class="chip ${chipClass}" id="net-chip"><span class="dot"></span><span id="net-text">${chipText}</span></span>
+  </div>`;
+}
+
+function nav() {
+  const pending = state.drafts.filter((item) => item.status !== "sent").length;
+  const item = (route, glyph, label, badge) => `
+    <button data-go="${route}" class="${state.route === route ? "active" : ""}">
+      <span class="g" style="position:relative">${glyph}${badge ? `<span class="badge-count">${badge}</span>` : ""}</span>
+      <span>${label}</span>
+    </button>`;
+  return `<nav class="nav">
+    ${item("home", "⌂", "Accueil", 0)}
+    ${item("drafts", "⇪", "À envoyer", pending)}
+    ${item("settings", "⚙", "Réglages", 0)}
+  </nav>`;
+}
+
+function viewPair() {
+  return `
+  <div class="head">
+    <div class="brand-mark">AM</div>
+    <div class="grow">
+      <div class="brand-name">AMER STORE</div>
+      <div class="brand-sub">téléphone ↔ caisse</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h1>Associer le téléphone</h1>
+    <p class="muted small">Sur le PC : <b>Paramètres → Application mobile → Générer le QR</b>, puis scannez-le avec ce téléphone.</p>
+    <button class="btn primary block" id="btn-scanqr">📷 Scanner le QR du PC</button>
+  </div>
+
+  <div class="card flat">
+    <h2>Saisie manuelle</h2>
+    <div class="field">
+      <label for="p-base">Adresse du PC</label>
+      <input id="p-base" value="${esc(state.pairing.base)}" placeholder="https://votre-tunnel.ngrok-free.app" autocomplete="off" spellcheck="false" inputmode="url">
+    </div>
+    <div class="field">
+      <label for="p-code">Code affiché sur le PC</label>
+      <input id="p-code" value="${esc(state.pairing.code)}" placeholder="ABC123" autocomplete="off" spellcheck="false" style="text-transform:uppercase;letter-spacing:5px;font-weight:800">
+      <span class="hint">Le code change toutes les 2 minutes.</span>
+    </div>
+    <button class="btn block" id="btn-pair">Associer ce téléphone</button>
+  </div>
+
+  <p class="tiny muted center">Aucun compte, aucun service en ligne : les produits vont directement sur votre PC.</p>`;
+}
+
+function viewHome() {
+  return `
+  ${header()}
+  <div class="hero">
+    <button class="btn primary big block" data-go="new">＋ Nouveau produit</button>
+    <div class="btn-row">
+      <button class="btn grow" data-go="drafts">À envoyer : ${state.drafts.length}</button>
+      <button class="btn grow" id="btn-refresh">Actualiser</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="kv"><span>Envoyés aujourd'hui</span><span>${state.sentToday}</span></div>
+    <div class="kv"><span>Produits en cache</span><span>${state.products.length}</span></div>
+  </div>
+
+  <div class="card">
+    <div class="field" style="margin-bottom:8px">
+      <input id="q" placeholder="Rechercher un produit (nom ou code)…" autocomplete="off">
+    </div>
+    <div id="plist" class="list"></div>
+  </div>`;
+}
+
+function productRow(product) {
+  return `
+  <div class="item">
+    <div class="ico">${product.image ? "🖼" : "📦"}</div>
+    <div class="grow">
+      <div class="main">${esc(product.name)}</div>
+      <div class="sub">${esc(product.barcode || "sans code")} · stock ${Number(product.stock || 0)}</div>
+    </div>
+    <div class="price">${money(product.price)}</div>
+  </div>`;
+}
+
+function viewDrafts() {
+  const rows = state.drafts.map((item) => {
+    const status = item.status === "duplicate" ? "err" : item.status === "error" ? "err" : "warn";
+    const label = item.status === "duplicate" ? "code déjà utilisé" : item.status === "error" ? "à réessayer" : "en attente";
+    const detail = item.status === "duplicate"
+      ? (item.duplicate ? "Existe : " + esc(item.duplicate.name) : "Ce code existe déjà sur le PC.")
+      : item.error ? esc(item.error) : esc(item.data.barcode || "sans code-barres");
+    const actions = item.status === "duplicate"
+      ? `<div class="btn-row" style="margin-top:8px">
+           <button class="btn sm" data-dup="${item.id}">Ajouter au stock</button>
+           <button class="btn sm danger" data-del="${item.id}">Supprimer</button>
+         </div>`
+      : `<div class="btn-row" style="margin-top:8px">
+           <button class="btn sm" data-retry="${item.id}">Réessayer</button>
+           <button class="btn sm danger" data-del="${item.id}">Supprimer</button>
+         </div>`;
+    return `
+    <div class="item" style="display:block">
+      <div style="display:flex;gap:10px;align-items:center">
+        <div class="ico">${item.photo ? "🖼" : "📦"}</div>
+        <div class="grow">
+          <div class="main">${esc(item.data.name || "Sans nom")}</div>
+          <div class="sub">${detail}</div>
+        </div>
+        <span class="badge ${status}">${label}</span>
+      </div>
+      ${actions}
+    </div>`;
+  }).join("");
+  return `
+  ${header()}
+  <h1>File d'envoi</h1>
+  <p class="muted small">Les produits enregistrés ici partent automatiquement dès que le PC est joignable.</p>
+  <div class="card">
+    <div class="btn-row" style="margin-bottom:10px">
+      <button class="btn grow primary" id="btn-flush">Tout envoyer</button>
+    </div>
+    <div class="list">${rows || `<div class="empty">Aucun produit en attente.</div>`}</div>
+  </div>`;
+}
+
+function viewSettings() {
+  const meta = state.meta || {};
+  const synced = meta.synced_at ? new Date(meta.synced_at).toLocaleString("fr-FR") : "jamais";
+  return `
+  ${header()}
+  <h1>Réglages</h1>
+
+  <div class="card">
+    <div class="kv"><span>PC</span><span>${esc(api.base() || "non associé")}</span></div>
+    <div class="kv"><span>Appareil</span><span>${esc((meta.device && meta.device.name) || "—")}</span></div>
+    <div class="kv"><span>Catalogue mis à jour</span><span>${esc(synced)}</span></div>
+    <div class="kv"><span>Version du PC</span><span>${esc(meta.version || "—")}</span></div>
+    <div class="sep"></div>
+    <div class="btn-row">
+      <button class="btn grow" id="btn-test">Tester la connexion</button>
+      <button class="btn grow" id="btn-sync">Actualiser le catalogue</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Installation</h2>
+    <p class="small muted">Ajoutez l'application à l'écran d'accueil pour l'ouvrir en plein écran, comme une application.</p>
+    <button class="btn block" id="btn-install">Installer sur le téléphone</button>
+    <p class="tiny muted" style="margin-top:8px">Chrome Android : menu ⋮ → « Ajouter à l'écran d'accueil ». iPhone : Partager → « Sur l'écran d'accueil ».</p>
+  </div>
+
+  <div class="card">
+    <h2>Association</h2>
+    <p class="small muted">Réservé en cas de changement de téléphone ou de PC.</p>
+    <button class="btn danger block" id="btn-forget">Oublier cet appareil</button>
+  </div>
+
+  <p class="tiny muted center">AMER STORE — application mobile<br>Les photos et les produits restent sur votre PC.</p>`;
+}
+
+function viewNew() {
+  const categories = (state.meta && state.meta.categories) || [];
+  const units = ["pcs", "kg", "g", "L", "m", "paquet", "boîte"];
+  return `
+  <div class="head">
+    <button class="btn sm ghost" id="btn-back">←</button>
+    <div class="grow"><div class="brand-name">Nouveau produit</div><div class="brand-sub">photo · code · prix</div></div>
+  </div>
+
+  <div class="card">
+    <div class="photo-box" id="photo-box">
+      ${state.photoUrl ? `<img src="${state.photoUrl}" alt="Photo du produit">` : `<div class="photo-empty">Aucune photo<br><span class="tiny">Le produit sera enregistré avec une image par défaut</span></div>`}
+    </div>
+    <div class="btn-row" style="margin-top:10px">
+      <button class="btn grow" id="btn-photo">📷 Prendre la photo</button>
+      <button class="btn sm ghost" id="btn-photo-clear">Retirer</button>
+    </div>
+    <input type="file" id="photo-input" accept="image/*" capture="environment" class="hidden">
+  </div>
+
+  <div class="card">
+    <div class="field">
+      <label for="f-barcode">Code-barres</label>
+      <div class="btn-row" style="gap:8px">
+        <input id="f-barcode" class="grow" inputmode="numeric" autocomplete="off" placeholder="Scanner ou saisir">
+        <button class="btn" id="btn-scan" style="flex:0 0 auto">Scanner</button>
+      </div>
+      <span class="hint" id="bc-info"></span>
+    </div>
+
+    <div class="field">
+      <label for="f-name">Désignation *</label>
+      <input id="f-name" autocomplete="off" placeholder="Ex : Câble USB-C 1 m">
+    </div>
+
+    <div class="field-row">
+      <div class="field"><label for="f-price">Prix de vente *</label><input id="f-price" inputmode="decimal" placeholder="0.000"></div>
+      <div class="field"><label for="f-cost">Prix d'achat</label><input id="f-cost" inputmode="decimal" placeholder="0.000"></div>
+    </div>
+
+    <div class="field-row">
+      <div class="field"><label for="f-stock">Quantité</label><input id="f-stock" inputmode="decimal" placeholder="0"></div>
+      <div class="field"><label for="f-low">Seuil d'alerte</label><input id="f-low" inputmode="decimal" placeholder="3"></div>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label for="f-cat">Catégorie</label>
+        <select id="f-cat">
+          <option value="">—</option>
+          ${categories.map((category) => `<option value="${category.id}">${esc(category.name)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="field">
+        <label for="f-unit">Unité</label>
+        <select id="f-unit">${units.map((unit) => `<option value="${unit}">${unit}</option>`).join("")}</select>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="f-note">Note (optionnel)</label>
+      <textarea id="f-note" rows="2" placeholder="Emplacement, couleur, fournisseur…"></textarea>
+    </div>
+  </div>
+
+  <button class="btn primary big block sticky-save" id="btn-save">Enregistrer et envoyer</button>
+  <p class="tiny muted center" style="margin-top:8px">Le produit est d'abord gardé sur le téléphone : rien n'est perdu si le PC est éteint.</p>`;
+}
+
+/* ------------------------------------------------------------------ rendu --- */
+function render() {
+  const app = $("#app");
+  if (!app) return;
+  if (state.route === "pair") { app.innerHTML = viewPair(); bindPair(); return; }
+  if (state.route === "new") { app.innerHTML = viewNew(); bindNew(); return; }
+  const body = state.route === "drafts" ? viewDrafts() : state.route === "settings" ? viewSettings() : viewHome();
+  app.innerHTML = body + nav();
+  bindShell();
+  if (state.route === "home") renderProducts("");
+}
+
+function renderProducts(filter) {
+  const box = $("#plist");
+  if (!box) return;
+  const needle = String(filter || "").toLowerCase();
+  const list = state.products
+    .filter((product) => !needle || String(product.name || "").toLowerCase().includes(needle) || String(product.barcode || "").includes(needle))
+    .slice(0, 40);
+  box.innerHTML = list.length
+    ? list.map(productRow).join("")
+    : `<div class="empty">Aucun produit${needle ? " pour cette recherche" : " en cache"}.</div>`;
+}
+
+function bindShell() {
+  document.querySelectorAll("[data-go]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const route = button.getAttribute("data-go");
+      if (route === "new") openNew();
+      else navigate(route);
+    });
+  });
+
+  const refresh = $("#btn-refresh");
+  if (refresh) refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    await pullBootstrap();
+    await flushNow();
+    await checkOnline();
+    await refreshLocal();
+    render();
+    refresh.disabled = false;
+  });
+
+  const search = $("#q");
+  if (search) search.addEventListener("input", () => renderProducts(search.value));
+
+  document.querySelectorAll("[data-retry]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      await sync.retry(button.getAttribute("data-retry"));
+      await flushNow();
+      await refreshLocal();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-del]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      await sync.remove(button.getAttribute("data-del"));
+      await refreshLocal();
+      render();
+    });
+  });
+
+  document.querySelectorAll("[data-dup]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await sync.applyDuplicate(button.getAttribute("data-dup"));
+        toast("Stock mis à jour sur le PC", "ok");
+      } catch (error) {
+        toast(error.message || "Mise à jour impossible", "err");
+      }
+      await refreshLocal();
+      render();
+    });
+  });
+
+  const flush = $("#btn-flush");
+  if (flush) flush.addEventListener("click", async () => {
+    flush.disabled = true;
+    await flushNow();
+    await refreshLocal();
+    render();
+  });
+
+  const test = $("#btn-test");
+  if (test) test.addEventListener("click", async () => {
+    setBusy(true, "test…");
+    try {
+      const info = await api.ping();
+      setChip("en ligne", "on");
+      toast("PC joignable — " + (info.app || "AMER STORE") + " " + (info.version || ""), "ok");
+    } catch (error) {
+      setChip("hors ligne", "off");
+      toast(error.message || "PC injoignable", "err");
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  const syncButton = $("#btn-sync");
+  if (syncButton) syncButton.addEventListener("click", async () => {
+    syncButton.disabled = true;
+    await pullBootstrap();
+    await refreshLocal();
+    toast("Catalogue actualisé", "ok");
+    render();
+  });
+
+  const install = $("#btn-install");
+  if (install) install.addEventListener("click", async () => {
+    if (state.installEvent) {
+      state.installEvent.prompt();
+      state.installEvent = null;
+    } else {
+      toast("Utilisez le menu du navigateur → « Ajouter à l'écran d'accueil ».", "warn");
+    }
+  });
+
+  const forget = $("#btn-forget");
+  if (forget) forget.addEventListener("click", async () => {
+    if (!window.confirm("Oublier cet appareil ? Les brouillons non envoyés restent sur le téléphone.")) return;
+    sync.stopAuto();
+    await api.forget();
+    state.route = "pair";
+    state.pairing = { base: "", code: "" };
+    render();
+  });
+}
+
+function navigate(route) {
+  state.route = route;
+  render();
+}
+
+function openNew() {
+  state.photo = null;
+  if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+  state.photoUrl = "";
+  state.route = "new";
+  render();
+}
+
+function bindPair() {
+  const scanButton = $("#btn-scanqr");
+  if (scanButton) scanButton.addEventListener("click", () => openScanner("qr"));
+
+  const pairButton = $("#btn-pair");
+  if (pairButton) pairButton.addEventListener("click", pairNow);
+}
+
+function bindNew() {
+  const back = $("#btn-back");
+  if (back) back.addEventListener("click", () => navigate("home"));
+
+  const photoButton = $("#btn-photo");
+  const photoInput = $("#photo-input");
+  if (photoButton && photoInput) {
+    photoButton.addEventListener("click", () => photoInput.click());
+    photoInput.addEventListener("change", async () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) return;
+      try {
+        const blob = await resizePhoto(file);
+        state.photo = blob;
+        if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+        state.photoUrl = URL.createObjectURL(blob);
+        const box = $("#photo-box");
+        if (box) box.innerHTML = `<img src="${state.photoUrl}" alt="Photo du produit">`;
+      } catch (error) {
+        toast("Photo illisible", "err");
+      }
+    });
+  }
+
+  const clear = $("#btn-photo-clear");
+  if (clear) clear.addEventListener("click", () => {
+    state.photo = null;
+    if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+    state.photoUrl = "";
+    const box = $("#photo-box");
+    if (box) box.innerHTML = `<div class="photo-empty">Aucune photo<br><span class="tiny">Le produit sera enregistré sans image</span></div>`;
+  });
+
+  const scanButton = $("#btn-scan");
+  if (scanButton) scanButton.addEventListener("click", () => openScanner("barcode"));
+
+  const save = $("#btn-save");
+  if (save) save.addEventListener("click", saveProduct);
+
+  const price = $("#f-price");
+  if (price) price.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); saveProduct(); }
+  });
+}
+
+/* ------------------------------------------------------------------ photo --- */
+function resizePhoto(file, max = 1280, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const url = URL.createObjectURL(file);
+    image.onload = () => {
+      const scale = Math.min(1, max / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Photo illisible"))), "image/jpeg", quality);
+    };
+    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Photo illisible")); };
+    image.src = url;
+  });
+}
+
+/* ---------------------------------------------------------------- lecture --- */
+let scannerOpen = false;
+
+async function openScanner(kind) {
+  const overlay = $("#overlay");
+  if (!overlay) return;
+  scannerOpen = true;
+  overlay.classList.remove("hidden");
+  overlay.innerHTML = `
+    <div class="scanner">
+      <video id="scan-video" playsinline muted></video>
+      <div class="scan-frame"></div>
+      <div class="scan-bar">
+        <span id="scan-msg">Placez le code dans le cadre…</span>
+        <span class="grow"></span>
+        <button class="btn sm ghost" id="scan-close">Fermer</button>
+      </div>
+    </div>`;
+  $("#scan-close").addEventListener("click", closeScanner);
+
+  try {
+    const ok = await scan.start($("#scan-video"), kind, (value) => onScanned(kind, value));
+    if (!ok) {
+      $("#scan-msg").textContent = "Lecture camera non disponible sur ce téléphone : saisissez le code à la main.";
+    }
+  } catch (error) {
+    $("#scan-msg").textContent = error.message || "Camera indisponible.";
+    toast(error.message || "Camera indisponible", "err");
+    window.setTimeout(closeScanner, 2600);
+  }
+}
+
+function closeScanner() {
+  scan.stop();
+  scannerOpen = false;
+  const overlay = $("#overlay");
+  if (overlay) {
+    overlay.classList.add("hidden");
+    overlay.innerHTML = "";
+  }
+}
+
+function onScanned(kind, value) {
+  closeScanner();
+  if (kind === "qr") {
+    const parsed = parsePairPayload(value);
+    if (!parsed) { toast("QR non reconnu.", "err"); return; }
+    state.pairing = parsed;
+    if (api.isPaired() && api.base() !== parsed.base) {
+      // Nouveau PC : on remplace l'association existante.
+    }
+    if (state.route === "pair") {
+      const baseInput = $("#p-base");
+      const codeInput = $("#p-code");
+      if (baseInput) baseInput.value = parsed.base;
+      if (codeInput) codeInput.value = parsed.code;
+    }
+    toast("QR lu, association…", "ok");
+    pairNow();
+    return;
+  }
+  const field = $("#f-barcode");
+  if (field) field.value = value;
+  checkBarcode(value);
+}
+
+async function checkBarcode(code) {
+  const info = $("#bc-info");
+  if (!info || !code) return;
+  info.textContent = "";
+  if (!api.isPaired()) return;
+  try {
+    const result = await api.lookup(code);
+    if (result && result.found) {
+      info.textContent = "Déjà sur le PC : " + result.product.name + " — l'enregistrement sera refusé, vous pourrez ajouter au stock.";
+    } else {
+      info.textContent = "Nouveau code.";
+    }
+  } catch (_) { /* silencieux : pas bloquant */ }
+}
+
+/* ------------------------------------------------------------------- save --- */
+async function saveProduct() {
+  if (state.busy) return;
+  const value = (selector) => { const input = $(selector); return input ? input.value.trim() : ""; };
+  const number = (selector) => { const raw = value(selector).replace(",", "."); const parsed = Number(raw); return raw === "" || Number.isNaN(parsed) ? 0 : parsed; };
+
+  const draft = {
+    name: value("#f-name"),
+    barcode: value("#f-barcode"),
+    price: number("#f-price"),
+    cost: number("#f-cost"),
+    stock: number("#f-stock"),
+    low_stock: number("#f-low"),
+    category_id: $("#f-cat") && $("#f-cat").value ? Number($("#f-cat").value) : null,
+    unit: ($("#f-unit") && $("#f-unit").value) || "pcs",
+    note: value("#f-note"),
+  };
+
+  if (!draft.name) { toast("La désignation est obligatoire.", "warn"); $("#f-name").focus(); return; }
+  if (!(draft.price >= 0)) { toast("Prix de vente invalide.", "warn"); return; }
+
+  const button = $("#btn-save");
+  if (button) { button.disabled = true; button.textContent = "Enregistrement…"; }
+  try {
+    await sync.enqueue(draft, state.photo);
+    toast("Produit gardé sur le téléphone. Envoi…", "ok");
+    await refreshLocal();
+    state.route = "home";
+    render();
+    flushNow();
+  } catch (error) {
+    toast("Enregistrement impossible sur le téléphone.", "err");
+    if (button) { button.disabled = false; button.textContent = "Enregistrer et envoyer"; }
+  }
+}
+
+/* ------------------------------------------------------------------ demarrage */
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => undefined);
+  });
+}
+
+function captureInstallPrompt() {
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    state.installEvent = event;
+  });
+}
+
+async function boot() {
+  await api.loadSession();
+  state.meta = await db.kvGet("meta", null);
+  await deviceName();
+
+  const params = new URLSearchParams(String(location.hash || "").replace(/^#/, ""));
+  const base = params.get("h");
+  const code = params.get("c");
+  if (base) state.pairing.base = api.cleanBase(base);
+  if (code) state.pairing.code = code.toUpperCase();
+
+  await refreshLocal();
+  state.route = api.isPaired() ? "home" : "pair";
+  render();
+  registerServiceWorker();
+  captureInstallPrompt();
+
+  if (base && code) {
+    await pairNow();
+    return;
+  }
+  if (api.isPaired()) {
+    sync.startAuto(progress, afterSync);
+    checkOnline();
+    flushNow();
+  }
+}
+
+boot();
+
+window.addEventListener("hashchange", () => {
+  const params = new URLSearchParams(String(location.hash || "").replace(/^#/, ""));
+  const base = params.get("h");
+  const code = params.get("c");
+  if (base && code) {
+    state.pairing = { base: api.cleanBase(base), code: code.toUpperCase() };
+    state.route = "pair";
+    render();
+    pairNow();
+  }
+});
